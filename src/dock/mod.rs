@@ -1240,7 +1240,7 @@ impl Dock {
     /// カーソル（辺座標）がドックの上にあるか。
     fn zone_contains(&self, lay: &Layout, u: f32, v: f32) -> bool {
         let v = v - self.shift();
-        u >= lay.bar_u0 && u <= lay.bar_u1 && v >= lay.near_v().min(0.0) - 1.0 && v <= lay.far_v()
+        u >= lay.bar_u0 && u <= lay.bar_u1 && v >= lay.near_v() - 1.0 && v <= lay.far_v()
     }
 
     pub fn start_bounce(&mut self, i: usize) {
@@ -1400,7 +1400,9 @@ impl Dock {
             self.shown = true;
         } else if !busy {
             if self.shown {
-                if hovering {
+                let base = self.geo.compute(&self.kinds(), None, 0.0);
+                let at_edge = on_mon && v <= 1.5 && u >= base.bar_u0 && u <= base.bar_u1;
+                if hovering || at_edge {
                     self.leave_at = None;
                 } else {
                     let t = *self.leave_at.get_or_insert(now);
