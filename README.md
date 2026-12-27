@@ -5,7 +5,7 @@
 <h1 align="center">RSDock</h1>
 
 <p align="center">
-  <strong>RocketDock にインスパイアされた、Windows 用の軽量なアプリケーションドック</strong>
+  <strong>RocketDock にインスパイアされた、Windows用のRust製アプリケーションドック</strong>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 
 ![RSDock。カーソルを乗せたアイコンが拡大する](docs/images/dock.png)
 
-Rust で書いています。RocketDock とは無関係の、独立したソフトです。
+RocketDockとは無関係です。
 
 ## できること
 
