@@ -32,8 +32,8 @@ RocketDockとは無関係です。
 
 [GitHub Releases](https://github.com/Zheneha/RSDock/releases) からダウンロードします。
 
-- **インストーラー版**（`RSDock-Setup-0.1.0.exe`）：実行して画面のとおりに進めます。管理者の権限は要りません。
-- **zip 版**（`rsdock-0.1.0.zip`）：好きな場所に展開して、`rsdock.exe` を起動します。
+- **インストーラー版**（`RSDock-Setup-0.1.1.exe`）：実行して画面のとおりに進めます。管理者の権限は要りません。
+- **zip 版**（`rsdock-0.1.1.zip`）：好きな場所に展開して、`rsdock.exe` を起動します。
 
 どちらも署名が無いので、初めて実行するときに Windows の警告が出ることがあります。
 
