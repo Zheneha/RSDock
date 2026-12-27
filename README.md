@@ -9,10 +9,6 @@
 </p>
 
 <p align="center">
-  Windows 11 · 無料・オープンソース · アカウントや広告なし
-</p>
-
-<p align="center">
   <a href="https://github.com/Zheneha/RSDock/releases"><img src="https://img.shields.io/github/v/release/Zheneha/RSDock?style=for-the-badge&label=Download&labelColor=191C1F&color=6C65FF" alt="Download"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-191C1F?style=for-the-badge&labelColor=191C1F&color=6C65FF" alt="License: MIT"></a>
 </p>
