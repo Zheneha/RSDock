@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
 
-use windows::core::{implement, Interface, PCWSTR, PWSTR};
+use windows::core::{implement, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINTL, WPARAM};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
@@ -23,7 +23,7 @@ use windows::Win32::System::SystemServices::{MODIFIERKEYS_FLAGS, SFGAO_FILESYSTE
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItemArray, SHCreateShellItemArrayFromDataObject, SHParseDisplayName, ShellExecuteExW, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST,
-    SHELLEXECUTEINFOW, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    SHELLEXECUTEINFOW, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEMOVE};
 
@@ -47,7 +47,7 @@ pub fn is_shell_name(p: &str) -> bool {
 
 /// 書かれたパスを、実際に開ける形にする。見つからなければそのまま返す。
 pub fn resolve(raw: &str) -> String {
-    let p = expand_env(raw.trim());
+    let p = expand_known_folder(&expand_env(raw.trim()));
     if p.is_empty() || is_shell_name(&p) || Path::new(&p).exists() {
         return p;
     }
@@ -64,6 +64,33 @@ pub fn resolve(raw: &str) -> String {
         }
     }
     p
+}
+
+/// 「{GUID}\...」の形（既知フォルダの GUID で始まるパス）を、実際のパスに展開する。
+/// スタートメニューからドロップした一部のアプリは、この形で返る。
+fn expand_known_folder(p: &str) -> String {
+    let Some(rest) = p.strip_prefix('{') else { return p.to_string() };
+    let Some((guid_text, tail)) = rest.split_once('}') else { return p.to_string() };
+    let parts: Vec<&str> = guid_text.split('-').collect();
+    if parts.len() != 5 { return p.to_string() }
+    let Ok(data1) = u32::from_str_radix(parts[0], 16) else { return p.to_string() };
+    let Ok(data2) = u16::from_str_radix(parts[1], 16) else { return p.to_string() };
+    let Ok(data3) = u16::from_str_radix(parts[2], 16) else { return p.to_string() };
+    let mut data4 = [0u8; 8];
+    let hex = format!("{}{}", parts[3], parts[4]);
+    if hex.len() != 16 { return p.to_string() }
+    for i in 0..8 {
+        let Ok(b) = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16) else { return p.to_string() };
+        data4[i] = b;
+    }
+    let guid = GUID { data1, data2, data3, data4 };
+    unsafe {
+        let Ok(path) = SHGetKnownFolderPath(&guid, KNOWN_FOLDER_FLAG(0), None) else { return p.to_string() };
+        let base = path.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(path.0 as *const c_void));
+        if base.is_empty() { return p.to_string() }
+        format!("{base}{tail}")
+    }
 }
 
 /// アプリ実行エイリアス（WindowsApps の exe）が指すストアアプリを、shell:AppsFolder\<AUMID> の形で返す。
