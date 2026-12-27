@@ -5,7 +5,7 @@
 <h1 align="center">RSDock</h1>
 
 <p align="center">
-  <strong>RocketDock の使い心地を再現する、Windows 用の軽量なアプリケーションドック</strong>
+  <strong>RocketDock にインスパイアされた、Windows 用の軽量なアプリケーションドック</strong>
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@
 
 ![RSDock。カーソルを乗せたアイコンが拡大する](docs/images/dock.png)
 
-Rust で書いています。RocketDock とは無関係の、独立したソフトです。RocketDock のプログラムや画像は使っていません。
+Rust で書いています。RocketDock とは無関係の、独立したソフトです。
 
 ## できること
 
@@ -74,7 +74,6 @@ Windows 11（64 ビット）。Windows 10 は動作未確認です。
 
 設定は、右クリックメニューの「ドックの設定」→「設定を開く...」で変えられます。
 
-RocketDock から移る人へ：RocketDock の「グローバル設定の使用」は「本体の設定に従う」、「開始元」は「作業フォルダ」、「ズーム」は「拡大」と呼んでいます。
 
 ## テーマ
 
@@ -97,12 +96,9 @@ RocketDock から移る人へ：RocketDock の「グローバル設定の使用�
 
 ## 詳しい説明
 
-| | |
-|---|---|
-| [使い方](docs/manual.md) | 設定、フォルダ、テーマエディタ |
-| [テーマと設定ファイルの書き方](docs/theme-format.md) | `theme.ini` と `rsdock.ini`、テーマの配布 |
-| [RocketDock との違い](docs/rocketdock-diff.md) | 再現できているもの、意図的に違うもの |
-| [開発者向け](docs/development.md) | ビルドの仕方、ソースの構成 |
+- [使い方](docs/manual.md)：設定、フォルダ、テーマエディタ
+- [テーマと設定ファイルの書き方](docs/theme-format.md)：`theme.ini` と `rsdock.ini`、テーマの配布
+- [開発者向け](docs/development.md)：ビルドの仕方、ソースの構成
 
 ## ライセンス
 
