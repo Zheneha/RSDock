@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SIIGBF_ICONONLY,
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
@@ -160,8 +160,14 @@ fn load_custom(wic: &IWICImagingFactory, spec: &str, size: u32) -> Option<IconIm
 
 fn shell_icon(path: &str) -> Option<IconImage> {
     let w = wide(path);
+    let si: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()? };
+    shell_item_image(&si)
+}
+
+/// シェルアイテムそのものからアイコンを取る（パスから辿れないアイテム用）。
+pub fn shell_item_image(si: &IShellItem) -> Option<IconImage> {
     unsafe {
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()?;
+        let f: IShellItemImageFactory = windows::core::Interface::cast(si).ok()?;
         let hbm = f.GetImage(SIZE { cx: 256, cy: 256 }, SIIGBF_ICONONLY).ok()?;
         let img = hbitmap_pixels(hbm);
         let _ = DeleteObject(HGDIOBJ(hbm.0));
@@ -171,6 +177,84 @@ fn shell_icon(path: &str) -> Option<IconImage> {
     }
 }
 
+/// アイコン画像を PNG として保存する（圧縮なしの zlib で書く）。
+pub fn save_png(img: &IconImage, path: &std::path::Path) -> bool {
+    if !img.valid() {
+        return false;
+    }
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_data = kind.to_vec();
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+    }
+    // 透明な余白を切り取る（小さいアイコンが大きな透明の真ん中に来ることがある）
+    let (mut x0, mut y0, mut x1, mut y1) = (img.w, img.h, 0u32, 0u32);
+    for y in 0..img.h {
+        for x in 0..img.w {
+            if img.data[((y * img.w + x) * 4 + 3) as usize] > 128 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    let (x0, y0, x1, y1) = if x1 > x0 && y1 > y0 { (x0, y0, x1, y1) } else { (0, 0, img.w, img.h) };
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    // BGRA（乗算済み）から RGBA（乗算なし）へ、各行の先頭にフィルタ 0 を付ける
+    let mut raw = Vec::with_capacity((cw as usize * 4 + 1) * ch as usize);
+    for y in y0..y1 {
+        raw.push(0);
+        for px in img.data[(y * img.w + x0) as usize * 4..(y * img.w + x1) as usize * 4].as_chunks::<4>().0 {
+            let a = px[3] as u32;
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+            raw.extend_from_slice(&[un(px[2]), un(px[1]), un(px[0]), px[3]]);
+        }
+    }
+    // zlib: 圧縮なしブロック（最大 65535 バイトずつ）+ Adler-32
+    let mut idat = vec![0x78, 0x01];
+    let mut rest = &raw[..];
+    loop {
+        let n = rest.len().min(65535);
+        idat.push(if n == rest.len() { 1 } else { 0 });
+        idat.extend_from_slice(&(n as u16).to_le_bytes());
+        idat.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        idat.extend_from_slice(&rest[..n]);
+        rest = &rest[n..];
+        if rest.is_empty() {
+            break;
+        }
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    idat.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&cw.to_be_bytes());
+    ihdr.extend_from_slice(&ch.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &idat);
+    chunk(&mut png, b"IEND", &[]);
+    std::fs::write(path, png).is_ok()
+}
 fn resource_icon(file: &str, index: i32, size: u32) -> Option<IconImage> {
     let w = wide(file);
     unsafe {
