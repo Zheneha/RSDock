@@ -1,0 +1,573 @@
+//! 設定ウィンドウとテーマエディタ：値の読み書き
+
+#[allow(unused_imports)]
+use super::*;
+
+// ---------------------------------------------------------------------------
+// 値の読み書き
+
+/// 「テーマに従う / オン / オフ」の 3 択の番号（0 = テーマに従う、1 = オン、2 = オフ）。
+pub(super) fn tri_index(v: Option<bool>) -> i32 {
+    match v {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }
+}
+
+fn tri_value(v: i32) -> Option<bool> {
+    match v {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// 設定のテーマが、テーマのフォルダに無いか（「標準」で表示している）。
+pub(super) fn missing_theme(c: &Config, themes: &[String]) -> bool {
+    !themes.contains(&c.theme)
+}
+
+pub(super) fn get_key(c: &Config, k: Key, themes: &[String]) -> i32 {
+    let b = |x: bool| x as i32;
+    match k {
+        Key::Side => Side::ALL.iter().position(|s| *s == c.side).unwrap_or(1) as i32,
+        Key::Monitor => c.monitor,
+        Key::EdgeBase => EdgeBase::ALL.iter().position(|s| *s == c.edge_base).unwrap_or(0) as i32,
+        Key::Layering => Layering::ALL.iter().position(|s| *s == c.layering).unwrap_or(0) as i32,
+        Key::Centering => c.centering,
+        Key::Offset => c.edge_offset,
+        Key::IconSize => c.icon_size,
+        Key::Spacing => c.spacing,
+        // 見つからないテーマは、選択肢の最後に足した項目
+        Key::Theme if missing_theme(c, themes) => themes.len() as i32,
+        Key::Theme => themes.iter().position(|n| *n == c.theme).map_or(0, |i| i as i32),
+        Key::HideDelay => c.hide_delay_ms,
+        Key::PopupDelay => c.popup_delay_ms,
+        Key::SlideMs => c.slide_ms,
+        Key::Zoom => tri_index(c.zoom),
+        Key::Highlight => tri_index(c.highlight),
+        Key::HighlightMs => c.highlight_ms,
+        Key::Labels => tri_index(c.show_labels),
+        Key::Bounce => b(c.bounce),
+        Key::AutoHide => b(c.auto_hide),
+        Key::Lock => b(c.lock_items),
+        // 0 = テーマに従う、1〜 = FolderView::ALL の順
+        Key::FolderView => c.folder_view.and_then(|v| FolderView::ALL.iter().position(|x| *x == v)).map_or(0, |i| i as i32 + 1),
+        Key::FolderEject => b(c.folder_eject),
+        Key::UiTheme => UiTheme::ALL.iter().position(|x| *x == c.ui_theme).unwrap_or(0) as i32,
+        // 選択肢に無い値は、選択肢の最後に足した項目
+        Key::FrameLimit => FRAME_LIMITS.iter().position(|x| *x == c.frame_limit).unwrap_or(FRAME_LIMITS.len()) as i32,
+        Key::AutoRun => b(crate::sysint::autorun_enabled()),
+        Key::ShowRunning => tri_index(c.show_running),
+        Key::HideFullscreen => b(c.hide_fullscreen),
+        Key::TrayIcon => b(c.tray_icon),
+        Key::PanelDockAbove => tri_index(c.panel_dock_above),
+        Key::BackdropIn => c.backdrop_in_ms,
+        Key::BackdropOut => c.backdrop_out_ms,
+        Key::OpenRunning => b(c.open_running),
+    }
+}
+
+pub(super) fn set_key(c: &mut Config, k: Key, v: i32) {
+    match k {
+        Key::Side => c.side = Side::ALL[(v.max(0) as usize).min(3)],
+        Key::Monitor => c.monitor = v.max(0),
+        Key::EdgeBase => c.edge_base = EdgeBase::ALL[(v.max(0) as usize).min(1)],
+        Key::Layering => c.layering = Layering::ALL[(v.max(0) as usize).min(2)],
+        Key::Centering => c.centering = v,
+        Key::Offset => c.edge_offset = v,
+        Key::IconSize => c.icon_size = v,
+        Key::Spacing => c.spacing = v,
+        Key::Theme => {}
+        Key::HideDelay => c.hide_delay_ms = v,
+        Key::PopupDelay => c.popup_delay_ms = v,
+        Key::SlideMs => c.slide_ms = v,
+        Key::Zoom => c.zoom = tri_value(v),
+        Key::Highlight => c.highlight = tri_value(v),
+        Key::HighlightMs => c.highlight_ms = v,
+        Key::Labels => c.show_labels = tri_value(v),
+        Key::Bounce => c.bounce = v != 0,
+        Key::AutoHide => c.auto_hide = v != 0,
+        Key::Lock => c.lock_items = v != 0,
+        Key::FolderView => c.folder_view = if v <= 0 { None } else { FolderView::ALL.get(v as usize - 1).copied() },
+        Key::FolderEject => c.folder_eject = v != 0,
+        Key::UiTheme => c.ui_theme = UiTheme::ALL[(v.max(0) as usize).min(UiTheme::ALL.len() - 1)],
+        Key::FrameLimit => {
+            // 最後に足した「設定ファイルの値」を選んだときは、そのまま
+            if let Some(x) = FRAME_LIMITS.get(v.max(0) as usize) {
+                c.frame_limit = *x;
+            }
+        }
+        Key::AutoRun => {
+            // 設定ファイルではなく、スタートアップ フォルダのショートカットで持つ
+            crate::sysint::set_autorun(v != 0);
+        }
+        Key::ShowRunning => c.show_running = tri_value(v),
+        Key::HideFullscreen => c.hide_fullscreen = v != 0,
+        Key::TrayIcon => c.tray_icon = v != 0,
+        Key::PanelDockAbove => c.panel_dock_above = tri_value(v),
+        Key::BackdropIn => c.backdrop_in_ms = v,
+        Key::BackdropOut => c.backdrop_out_ms = v,
+        Key::OpenRunning => c.open_running = v != 0,
+    }
+}
+
+fn hl_key(f: F) -> Hl {
+    HL_KEYS.iter().find(|x| x.1 == f || x.2 == f).map(|x| x.0).unwrap_or(Hl::Fill)
+}
+
+fn get_hl(h: &theme::Highlight, k: Hl) -> i32 {
+    match k {
+        Hl::Fill => h.fill as i32,
+        Hl::Color => h.color as i32,
+        Hl::Op => h.op,
+        Hl::Grad => h.gradient as i32,
+        Hl::Color2 => h.color2 as i32,
+        Hl::Op2 => h.op2,
+        Hl::BorderW => h.border_w,
+        Hl::Border => h.border as i32,
+        Hl::BorderOp => h.border_op,
+        Hl::Radius => h.radius,
+        Hl::PadX => h.pad_x,
+        Hl::PadY => h.pad_y,
+        Hl::Range => theme::HlRange::ALL.iter().position(|x| *x == h.range).unwrap_or(0) as i32,
+        Hl::Layer => h.front as i32,
+        Hl::Press => h.press,
+    }
+}
+
+fn set_hl(h: &mut theme::Highlight, k: Hl, v: i32) {
+    match k {
+        Hl::Fill => h.fill = v != 0,
+        Hl::Color => h.color = v as u32,
+        Hl::Op => h.op = v,
+        Hl::Grad => h.gradient = v != 0,
+        Hl::Color2 => h.color2 = v as u32,
+        Hl::Op2 => h.op2 = v,
+        Hl::BorderW => h.border_w = v,
+        Hl::Border => h.border = v as u32,
+        Hl::BorderOp => h.border_op = v,
+        Hl::Radius => h.radius = v,
+        Hl::PadX => h.pad_x = v,
+        Hl::PadY => h.pad_y = v,
+        Hl::Range => h.range = theme::HlRange::ALL[(v.max(0) as usize).min(theme::HlRange::ALL.len() - 1)],
+        Hl::Layer => h.front = v != 0,
+        Hl::Press => h.press = v,
+    }
+}
+
+/// 名前の見た目の項目（ドックのラベル、縦に展開の名前）
+pub(super) const LB_KEYS: [(F, F); 20] = [
+    (F::LbWeight, F::LlWeight),
+    (F::LbColor, F::LlColor),
+    (F::LbOp, F::LlOp),
+    (F::LbOutline, F::LlOutline),
+    (F::LbOutlineColor, F::LlOutlineColor),
+    (F::LbOutlineOp, F::LlOutlineOp),
+    (F::LbShadow, F::LlShadow),
+    (F::LbShadowColor, F::LlShadowColor),
+    (F::LbShadowOp, F::LlShadowOp),
+    (F::LbShadowX, F::LlShadowX),
+    (F::LbShadowY, F::LlShadowY),
+    (F::LbBg, F::LlBg),
+    (F::LbBgColor, F::LlBgColor),
+    (F::LbBgOp, F::LlBgOp),
+    (F::LbBgRadius, F::LlBgRadius),
+    (F::LbBgPadX, F::LlBgPadX),
+    (F::LbBgPadY, F::LlBgPadY),
+    (F::LbBgBorder, F::LlBgBorder),
+    (F::LbBgBorderOp, F::LlBgBorderOp),
+    (F::LbBgBorderW, F::LlBgBorderW),
+];
+
+/// 縦に展開の名前の項目を、同じ意味のラベルの項目に直す。
+fn lb_of(f: F) -> F {
+    LB_KEYS.iter().find(|x| x.1 == f).map_or(f, |x| x.0)
+}
+
+fn get_lb(l: &theme::LabelStyle, f: F) -> i32 {
+    let b = |x: bool| x as i32;
+    match f {
+        F::LbWeight => l.weight,
+        F::LbColor => l.color as i32,
+        F::LbOp => l.op,
+        F::LbOutline => b(l.outline),
+        F::LbOutlineColor => l.outline_color as i32,
+        F::LbOutlineOp => l.outline_op,
+        F::LbShadow => b(l.shadow),
+        F::LbShadowColor => l.shadow_color as i32,
+        F::LbShadowOp => l.shadow_op,
+        F::LbShadowX => l.shadow_dx,
+        F::LbShadowY => l.shadow_dy,
+        F::LbBg => b(l.bg),
+        F::LbBgColor => l.bg_color as i32,
+        F::LbBgOp => l.bg_op,
+        F::LbBgRadius => l.bg_radius,
+        F::LbBgPadX => l.bg_pad_x,
+        F::LbBgPadY => l.bg_pad_y,
+        F::LbBgBorder => l.bg_border as i32,
+        F::LbBgBorderOp => l.bg_border_op,
+        F::LbBgBorderW => l.bg_border_w,
+        _ => 0,
+    }
+}
+
+fn set_lb(l: &mut theme::LabelStyle, f: F, v: i32) {
+    match f {
+        F::LbWeight => l.weight = theme::lim::c(v, theme::lim::WEIGHT),
+        F::LbColor => l.color = v as u32,
+        F::LbOp => l.op = v,
+        F::LbOutline => l.outline = v != 0,
+        F::LbOutlineColor => l.outline_color = v as u32,
+        F::LbOutlineOp => l.outline_op = v,
+        F::LbShadow => l.shadow = v != 0,
+        F::LbShadowColor => l.shadow_color = v as u32,
+        F::LbShadowOp => l.shadow_op = v,
+        F::LbShadowX => l.shadow_dx = v,
+        F::LbShadowY => l.shadow_dy = v,
+        F::LbBg => l.bg = v != 0,
+        F::LbBgColor => l.bg_color = v as u32,
+        F::LbBgOp => l.bg_op = v,
+        F::LbBgRadius => l.bg_radius = v,
+        F::LbBgPadX => l.bg_pad_x = v,
+        F::LbBgPadY => l.bg_pad_y = v,
+        F::LbBgBorder => l.bg_border = v as u32,
+        F::LbBgBorderOp => l.bg_border_op = v,
+        F::LbBgBorderW => l.bg_border_w = v,
+        _ => {}
+    }
+}
+
+pub(super) fn get_f(t: &Theme, f: F) -> i32 {
+    let s = &t.shape;
+    let im = &t.image;
+    let b = |x: bool| x as i32;
+    match f {
+        F::Fill => s.fill as i32,
+        F::FillOp => s.fill_op,
+        F::Gradient => b(s.gradient),
+        F::Fill2 => s.fill2 as i32,
+        F::Fill2Op => s.fill2_op,
+        F::GradDir => GradDir::ALL.iter().position(|d| *d == s.grad_dir).unwrap_or(0) as i32,
+        F::Radius => s.radius,
+        F::Border => s.border as i32,
+        F::BorderW => s.border_w,
+        F::BorderOp => s.border_op,
+        F::Gloss => b(s.gloss),
+        F::GlossColor => s.gloss_color as i32,
+        F::GlossOp => s.gloss_op,
+        F::GlossLine => b(s.gloss_line),
+        F::Shadow => b(s.shadow),
+        F::ShadowColor => s.shadow_color as i32,
+        F::ShadowOp => s.shadow_op,
+        F::ShadowSize => s.shadow_size,
+        F::SliceL => im.slice[0],
+        F::SliceT => im.slice[1],
+        F::SliceR => im.slice[2],
+        F::SliceB => im.slice[3],
+        F::OutL => im.outside[0],
+        F::OutT => im.outside[1],
+        F::OutR => im.outside[2],
+        F::OutB => im.outside[3],
+        F::Scale => im.scale,
+        F::ImgOp => im.opacity,
+        F::Rotate => b(im.rotate),
+        F::KeepShape => b(im.keep),
+        F::PadEdge => t.pad_edge,
+        F::PadInner => t.pad_inner,
+        F::PadEnds => t.pad_ends,
+        F::BgOffset => t.bg_offset,
+        F::IcShadow => b(t.icon.shadow),
+        F::IcShadowColor => t.icon.shadow_color as i32,
+        F::IcShadowOp => t.icon.shadow_op,
+        F::IcShadowBlur => t.icon.shadow_blur,
+        F::IcShadowX => t.icon.shadow_dx,
+        F::IcShadowY => t.icon.shadow_dy,
+        F::IcIndColor => t.icon.ind_color as i32,
+        F::IcIndOp => t.icon.ind_op,
+        F::IcIndSize => t.icon.ind_size,
+        F::IcIndBase => theme::IndBase::ALL.iter().position(|x| *x == t.icon.ind_base).unwrap_or(0) as i32,
+        F::IcIndGap => t.icon.ind_gap,
+        F::IcIndEdge => t.icon.ind_edge,
+        F::IcOpacity => t.icon.opacity,
+        F::ZoomPercent => t.icon.zoom_percent,
+        F::ZoomWidth => t.icon.zoom_width,
+        F::ZoomMs => t.icon.zoom_ms,
+        F::ZoomStyle => crate::config::ZoomStyle::ALL.iter().position(|x| *x == t.icon.zoom_style).unwrap_or(0) as i32,
+        F::ZoomOpaque => b(t.icon.zoom_opaque),
+        F::StdIndicator => b(t.standard.indicator),
+        F::StdLabels => b(t.standard.labels),
+        F::StdZoom => b(t.standard.zoom),
+        F::StdHighlight => b(t.standard.highlight),
+        F::StdDockAbove => b(t.standard.dock_above),
+        F::LbWeight | F::LbColor | F::LbOp | F::LbOutline | F::LbOutlineColor | F::LbOutlineOp | F::LbShadow | F::LbShadowColor | F::LbShadowOp | F::LbShadowX | F::LbShadowY | F::LbBg | F::LbBgColor | F::LbBgOp | F::LbBgRadius | F::LbBgPadX | F::LbBgPadY | F::LbBgBorder | F::LbBgBorderOp | F::LbBgBorderW => get_lb(&t.label, f),
+        F::LbGap => t.label.gap,
+        F::LbSize => t.label.size,
+        F::LlSame => b(t.folder.list_label.is_none()),
+        F::LlWeight | F::LlColor | F::LlOp | F::LlOutline | F::LlOutlineColor | F::LlOutlineOp | F::LlShadow | F::LlShadowColor | F::LlShadowOp | F::LlShadowX | F::LlShadowY | F::LlBg | F::LlBgColor | F::LlBgOp | F::LlBgRadius | F::LlBgPadX | F::LlBgPadY | F::LlBgBorder | F::LlBgBorderOp | F::LlBgBorderW => get_lb(t.folder.list_label.as_ref().unwrap_or(&t.label), lb_of(f)),
+        F::SpShape => SepShape::ALL.iter().position(|x| *x == t.sep.shape).unwrap_or(0) as i32,
+        F::SpColor => t.sep.color as i32,
+        F::SpOp => t.sep.op,
+        F::SpWidth => t.sep.width,
+        F::SpRadius => t.sep.radius,
+        F::SpMargin => t.sep.margin,
+        F::SpEdge => t.sep.edge_margin,
+        F::SpInner => t.sep.inner_margin,
+        F::SpDots => t.sep.dots,
+        F::SpDotSize => t.sep.dot_size,
+        F::SpCircle => t.sep.circle,
+        F::FoPlate => t.folder.plate as i32,
+        F::FoPlateOp => t.folder.plate_op,
+        F::FoPlateGrad => b(t.folder.plate_grad),
+        F::FoPlate2 => t.folder.plate2 as i32,
+        F::FoPlate2Op => t.folder.plate2_op,
+        F::FoPlateRadius => t.folder.plate_radius,
+        F::FoPlateSize => t.folder.plate_size,
+        F::FoPlatePad => t.folder.plate_pad,
+        F::FoPlateGap => t.folder.plate_gap,
+        F::FoPlateBorder => t.folder.plate_border as i32,
+        F::FoPlateBorderOp => t.folder.plate_border_op,
+        F::FoPlateBorderW => t.folder.plate_border_w,
+        F::FoPlateGloss => b(t.folder.plate_gloss),
+        F::FoPlateGlossOp => t.folder.plate_gloss_op,
+        F::FoMark => theme::OpenMark::ALL.iter().position(|x| *x == t.folder.mark).unwrap_or(0) as i32,
+        F::FoMarkColor => t.folder.mark_color as i32,
+        F::FoMarkOp => t.folder.mark_op,
+        F::FoMarkSize => t.folder.mark_size,
+        F::FoPanel => t.folder.style(ed_view()).panel as i32,
+        F::FoPanelOp => t.folder.style(ed_view()).panel_op,
+        F::FoRadius => t.folder.style(ed_view()).radius,
+        F::FoText => t.folder.style(ed_view()).text as i32,
+        F::FoGrad => b(t.folder.style(ed_view()).gradient),
+        F::FoPanel2 => t.folder.style(ed_view()).panel2 as i32,
+        F::FoPanel2Op => t.folder.style(ed_view()).panel2_op,
+        F::FoPad => t.folder.style(ed_view()).pad,
+        F::FoArrow => t.folder.style(ed_view()).arrow,
+        F::FoBorder => t.folder.style(ed_view()).border as i32,
+        F::FoBorderOp => t.folder.style(ed_view()).border_op,
+        F::FoBorderW => t.folder.style(ed_view()).border_w,
+        F::FoShadow => b(t.folder.style(ed_view()).shadow),
+        F::FoShadowColor => t.folder.style(ed_view()).shadow_color as i32,
+        F::FoShadowOp => t.folder.style(ed_view()).shadow_op,
+        F::FoShadowSize => t.folder.style(ed_view()).shadow_size,
+        F::FoShadowY => t.folder.style(ed_view()).shadow_y,
+        F::FoTitleSize => t.folder.style(ed_view()).title_size,
+        F::FoTitleWeight => t.folder.style(ed_view()).title_weight,
+        F::FoTitleColor => t.folder.style(ed_view()).title_color as i32,
+        F::FoTitleOp => t.folder.style(ed_view()).title_op,
+        F::FoTitleAlign => theme::TitleAlign::ALL.iter().position(|a| *a == t.folder.style(ed_view()).title_align).unwrap_or(0) as i32,
+        F::FoIconScale => t.folder.style(ed_view()).icon_scale,
+        F::FoNames => b(t.folder.style(ed_view()).names),
+        F::FoNameAuto => b(t.folder.style(ed_view()).name_size == 0),
+        F::FoNameSize => t.folder.style(ed_view()).name_size,
+        F::FoNameWeight => t.folder.style(ed_view()).name_weight,
+        F::FoTextOp => t.folder.style(ed_view()).text_op,
+        F::DkHlFill | F::DkHlColor | F::DkHlOp | F::DkHlGrad | F::DkHlColor2 | F::DkHlOp2 | F::DkHlBorderW | F::DkHlBorder | F::DkHlBorderOp | F::DkHlRadius | F::DkHlPadX | F::DkHlPadY | F::DkHlLayer | F::DkHlPress => get_hl(&t.dock_highlight, hl_key(f)),
+        F::FoHlFill | F::FoHlColor | F::FoHlOp | F::FoHlGrad | F::FoHlColor2 | F::FoHlOp2 | F::FoHlBorderW | F::FoHlBorder | F::FoHlBorderOp | F::FoHlRadius | F::FoHlPadX | F::FoHlPadY | F::FoHlRange | F::FoHlLayer | F::FoHlPress => get_hl(&t.folder.style(ed_view()).highlight, hl_key(f)),
+        F::StdView => FolderView::ALL.iter().position(|x| *x == t.standard.view).unwrap_or(1) as i32,
+        F::FoGapX => t.folder.style(ed_view()).gap_x,
+        F::FoGapY => t.folder.style(ed_view()).gap_y,
+        F::FoListGap => t.folder.style(ed_view()).list_gap,
+        F::FoMaxCols => t.folder.style(ed_view()).max_cols,
+        F::FoMaxRows => t.folder.style(ed_view()).max_rows,
+        F::FoOffset => t.folder.style(ed_view()).offset,
+        F::FoBackdrop => b(t.folder.style(ed_view()).backdrop),
+        F::FoBackdropColor => t.folder.style(ed_view()).backdrop_color as i32,
+        F::FoBackdropOp => t.folder.style(ed_view()).backdrop_op,
+        F::FoBackdropBlur => b(t.folder.style(ed_view()).backdrop_blur),
+        F::FoBackdropOff => b(t.folder.style(ed_view()).backdrop_op_off.is_some()),
+        F::FoBackdropOpOff => t.folder.style(ed_view()).backdrop_opacity(false),
+        F::FoBg => PanelBg::ALL.iter().position(|x| *x == t.folder.style(ed_view()).bg).unwrap_or(0) as i32,
+        F::FoImgScale => t.folder.style(ed_view()).image_scale,
+        F::FoSliceL => t.folder.style(ed_view()).slice[0],
+        F::FoSliceT => t.folder.style(ed_view()).slice[1],
+        F::FoSliceR => t.folder.style(ed_view()).slice[2],
+        F::FoSliceB => t.folder.style(ed_view()).slice[3],
+        F::FoAreaL => t.folder.style(ed_view()).area[0],
+        F::FoAreaT => t.folder.style(ed_view()).area[1],
+        F::FoAreaW => t.folder.style(ed_view()).area[2],
+        F::FoAreaH => t.folder.style(ed_view()).area[3],
+        F::FoTitleX => t.folder.style(ed_view()).title_pos[0],
+        F::FoTitleY => t.folder.style(ed_view()).title_pos[1],
+        F::FoImageX => t.folder.style(ed_view()).image_x,
+        F::FoImageY => t.folder.style(ed_view()).image_y,
+        F::FoFlip => b(t.folder.style(ed_view()).flip),
+        F::FoShowArrow => b(t.folder.style(ed_view()).show_arrow),
+        F::FoLineScale => t.folder.style(ed_view()).title_line_scale,
+        F::FoLineY => t.folder.style(ed_view()).title_line_y,
+        F::FoMinScale => t.folder.style(ed_view()).min_scale,
+    }
+}
+
+pub(super) fn set_f(t: &mut Theme, f: F, v: i32) {
+    let s = &mut t.shape;
+    let im = &mut t.image;
+    match f {
+        F::Fill => s.fill = v as u32,
+        F::FillOp => s.fill_op = v,
+        F::Gradient => s.gradient = v != 0,
+        F::Fill2 => s.fill2 = v as u32,
+        F::Fill2Op => s.fill2_op = v,
+        F::GradDir => s.grad_dir = GradDir::ALL[(v.max(0) as usize).min(1)],
+        F::Radius => s.radius = v,
+        F::Border => s.border = v as u32,
+        F::BorderW => s.border_w = v,
+        F::BorderOp => s.border_op = v,
+        F::Gloss => s.gloss = v != 0,
+        F::GlossColor => s.gloss_color = v as u32,
+        F::GlossOp => s.gloss_op = v,
+        F::GlossLine => s.gloss_line = v != 0,
+        F::Shadow => s.shadow = v != 0,
+        F::ShadowColor => s.shadow_color = v as u32,
+        F::ShadowOp => s.shadow_op = v,
+        F::ShadowSize => s.shadow_size = v,
+        F::SliceL => im.slice[0] = v,
+        F::SliceT => im.slice[1] = v,
+        F::SliceR => im.slice[2] = v,
+        F::SliceB => im.slice[3] = v,
+        F::OutL => im.outside[0] = v,
+        F::OutT => im.outside[1] = v,
+        F::OutR => im.outside[2] = v,
+        F::OutB => im.outside[3] = v,
+        F::Scale => im.scale = v,
+        F::ImgOp => im.opacity = v,
+        F::Rotate => im.rotate = v != 0,
+        F::KeepShape => im.keep = v != 0,
+        F::PadEdge => t.pad_edge = v,
+        F::PadInner => t.pad_inner = v,
+        F::PadEnds => t.pad_ends = v,
+        F::BgOffset => t.bg_offset = v,
+        F::IcShadow => t.icon.shadow = v != 0,
+        F::IcShadowColor => t.icon.shadow_color = v as u32,
+        F::IcShadowOp => t.icon.shadow_op = v,
+        F::IcShadowBlur => t.icon.shadow_blur = v,
+        F::IcShadowX => t.icon.shadow_dx = v,
+        F::IcShadowY => t.icon.shadow_dy = v,
+        F::IcIndColor => t.icon.ind_color = v as u32,
+        F::IcIndOp => t.icon.ind_op = v,
+        F::IcIndSize => t.icon.ind_size = v,
+        F::IcIndBase => t.icon.ind_base = theme::IndBase::ALL[(v.max(0) as usize).min(theme::IndBase::ALL.len() - 1)],
+        F::IcIndGap => t.icon.ind_gap = v,
+        F::IcIndEdge => t.icon.ind_edge = v,
+        F::IcOpacity => t.icon.opacity = v,
+        F::ZoomPercent => t.icon.zoom_percent = v,
+        F::ZoomWidth => t.icon.zoom_width = v,
+        F::ZoomMs => t.icon.zoom_ms = v,
+        F::ZoomStyle => {
+            let all = crate::config::ZoomStyle::ALL;
+            t.icon.zoom_style = all[(v.max(0) as usize).min(all.len() - 1)];
+        }
+        F::ZoomOpaque => t.icon.zoom_opaque = v != 0,
+        F::StdIndicator => t.standard.indicator = v != 0,
+        F::StdLabels => t.standard.labels = v != 0,
+        F::StdZoom => t.standard.zoom = v != 0,
+        F::StdHighlight => t.standard.highlight = v != 0,
+        F::StdDockAbove => t.standard.dock_above = v != 0,
+        F::LbWeight | F::LbColor | F::LbOp | F::LbOutline | F::LbOutlineColor | F::LbOutlineOp | F::LbShadow | F::LbShadowColor | F::LbShadowOp | F::LbShadowX | F::LbShadowY | F::LbBg | F::LbBgColor | F::LbBgOp | F::LbBgRadius | F::LbBgPadX | F::LbBgPadY | F::LbBgBorder | F::LbBgBorderOp | F::LbBgBorderW => set_lb(&mut t.label, f, v),
+        F::LbGap => t.label.gap = v,
+        F::LbSize => t.label.size = v,
+        F::LlSame => t.folder.list_label = if v != 0 { None } else { Some(t.list_label()) },
+        F::LlWeight | F::LlColor | F::LlOp | F::LlOutline | F::LlOutlineColor | F::LlOutlineOp | F::LlShadow | F::LlShadowColor | F::LlShadowOp | F::LlShadowX | F::LlShadowY | F::LlBg | F::LlBgColor | F::LlBgOp | F::LlBgRadius | F::LlBgPadX | F::LlBgPadY | F::LlBgBorder | F::LlBgBorderOp | F::LlBgBorderW => {
+            if let Some(l) = &mut t.folder.list_label {
+                set_lb(l, lb_of(f), v);
+            }
+        }
+        F::SpShape => t.sep.shape = SepShape::ALL[(v.max(0) as usize).min(SepShape::ALL.len() - 1)],
+        F::SpColor => t.sep.color = v as u32,
+        F::SpOp => t.sep.op = v,
+        F::SpWidth => t.sep.width = v,
+        F::SpRadius => t.sep.radius = v,
+        F::SpMargin => t.sep.margin = v,
+        F::SpEdge => t.sep.edge_margin = v,
+        F::SpInner => t.sep.inner_margin = v,
+        F::SpDots => t.sep.dots = v,
+        F::SpDotSize => t.sep.dot_size = v,
+        F::SpCircle => t.sep.circle = v,
+        F::FoPlate => t.folder.plate = v as u32,
+        F::FoPlateOp => t.folder.plate_op = v,
+        F::FoPlateGrad => t.folder.plate_grad = v != 0,
+        F::FoPlate2 => t.folder.plate2 = v as u32,
+        F::FoPlate2Op => t.folder.plate2_op = v,
+        F::FoPlateRadius => t.folder.plate_radius = v,
+        F::FoPlateSize => t.folder.plate_size = v,
+        F::FoPlatePad => t.folder.plate_pad = v,
+        F::FoPlateGap => t.folder.plate_gap = v,
+        F::FoPlateBorder => t.folder.plate_border = v as u32,
+        F::FoPlateBorderOp => t.folder.plate_border_op = v,
+        F::FoPlateBorderW => t.folder.plate_border_w = v,
+        F::FoPlateGloss => t.folder.plate_gloss = v != 0,
+        F::FoPlateGlossOp => t.folder.plate_gloss_op = v,
+        F::FoMark => t.folder.mark = theme::OpenMark::ALL[(v.max(0) as usize).min(theme::OpenMark::ALL.len() - 1)],
+        F::FoMarkColor => t.folder.mark_color = v as u32,
+        F::FoMarkOp => t.folder.mark_op = v,
+        F::FoMarkSize => t.folder.mark_size = v,
+        F::FoPanel => t.folder.style_mut(ed_view()).panel = v as u32,
+        F::FoPanelOp => t.folder.style_mut(ed_view()).panel_op = v,
+        F::FoRadius => t.folder.style_mut(ed_view()).radius = v,
+        F::FoText => t.folder.style_mut(ed_view()).text = v as u32,
+        F::FoGrad => t.folder.style_mut(ed_view()).gradient = v != 0,
+        F::FoPanel2 => t.folder.style_mut(ed_view()).panel2 = v as u32,
+        F::FoPanel2Op => t.folder.style_mut(ed_view()).panel2_op = v,
+        F::FoPad => t.folder.style_mut(ed_view()).pad = v,
+        F::FoArrow => t.folder.style_mut(ed_view()).arrow = v,
+        F::FoBorder => t.folder.style_mut(ed_view()).border = v as u32,
+        F::FoBorderOp => t.folder.style_mut(ed_view()).border_op = v,
+        F::FoBorderW => t.folder.style_mut(ed_view()).border_w = v,
+        F::FoShadow => t.folder.style_mut(ed_view()).shadow = v != 0,
+        F::FoShadowColor => t.folder.style_mut(ed_view()).shadow_color = v as u32,
+        F::FoShadowOp => t.folder.style_mut(ed_view()).shadow_op = v,
+        F::FoShadowSize => t.folder.style_mut(ed_view()).shadow_size = v,
+        F::FoShadowY => t.folder.style_mut(ed_view()).shadow_y = v,
+        F::FoTitleSize => t.folder.style_mut(ed_view()).title_size = v,
+        F::FoTitleWeight => t.folder.style_mut(ed_view()).title_weight = theme::lim::c(v, theme::lim::WEIGHT),
+        F::FoTitleColor => t.folder.style_mut(ed_view()).title_color = v as u32,
+        F::FoTitleOp => t.folder.style_mut(ed_view()).title_op = v,
+        F::FoTitleAlign => t.folder.style_mut(ed_view()).title_align = theme::TitleAlign::ALL[(v.max(0) as usize).min(1)],
+        F::FoIconScale => t.folder.style_mut(ed_view()).icon_scale = v,
+        F::FoNames => t.folder.style_mut(ed_view()).names = v != 0,
+        F::FoNameAuto => t.folder.style_mut(ed_view()).name_size = if v != 0 { 0 } else { 12 },
+        F::FoNameSize => t.folder.style_mut(ed_view()).name_size = theme::lim::c(v, theme::lim::FO_NAME_SIZE.load),
+        F::FoNameWeight => t.folder.style_mut(ed_view()).name_weight = theme::lim::c(v, theme::lim::WEIGHT),
+        F::FoTextOp => t.folder.style_mut(ed_view()).text_op = v,
+        F::DkHlFill | F::DkHlColor | F::DkHlOp | F::DkHlGrad | F::DkHlColor2 | F::DkHlOp2 | F::DkHlBorderW | F::DkHlBorder | F::DkHlBorderOp | F::DkHlRadius | F::DkHlPadX | F::DkHlPadY | F::DkHlLayer | F::DkHlPress => set_hl(&mut t.dock_highlight, hl_key(f), v),
+        F::FoHlFill | F::FoHlColor | F::FoHlOp | F::FoHlGrad | F::FoHlColor2 | F::FoHlOp2 | F::FoHlBorderW | F::FoHlBorder | F::FoHlBorderOp | F::FoHlRadius | F::FoHlPadX | F::FoHlPadY | F::FoHlRange | F::FoHlLayer | F::FoHlPress => set_hl(&mut t.folder.style_mut(ed_view()).highlight, hl_key(f), v),
+        F::StdView => t.standard.view = FolderView::ALL[(v.max(0) as usize).min(FolderView::ALL.len() - 1)],
+        F::FoGapX => t.folder.style_mut(ed_view()).gap_x = v,
+        F::FoGapY => t.folder.style_mut(ed_view()).gap_y = v,
+        F::FoListGap => t.folder.style_mut(ed_view()).list_gap = v,
+        F::FoMaxCols => t.folder.style_mut(ed_view()).max_cols = v,
+        F::FoMaxRows => t.folder.style_mut(ed_view()).max_rows = v,
+        F::FoOffset => t.folder.style_mut(ed_view()).offset = v,
+        F::FoBackdrop => t.folder.style_mut(ed_view()).backdrop = v != 0,
+        F::FoBackdropColor => t.folder.style_mut(ed_view()).backdrop_color = v as u32,
+        F::FoBackdropOp => t.folder.style_mut(ed_view()).backdrop_op = v,
+        F::FoBackdropBlur => t.folder.style_mut(ed_view()).backdrop_blur = v != 0,
+        F::FoBackdropOff => {
+            let st = t.folder.style_mut(ed_view());
+            st.backdrop_op_off = (v != 0).then_some(st.backdrop_op);
+        }
+        F::FoBackdropOpOff => t.folder.style_mut(ed_view()).backdrop_op_off = Some(v),
+        F::FoBg => t.folder.style_mut(ed_view()).bg = PanelBg::ALL[(v.max(0) as usize).min(PanelBg::ALL.len() - 1)],
+        F::FoImgScale => t.folder.style_mut(ed_view()).image_scale = v,
+        F::FoSliceL => t.folder.style_mut(ed_view()).slice[0] = v,
+        F::FoSliceT => t.folder.style_mut(ed_view()).slice[1] = v,
+        F::FoSliceR => t.folder.style_mut(ed_view()).slice[2] = v,
+        F::FoSliceB => t.folder.style_mut(ed_view()).slice[3] = v,
+        F::FoAreaL => t.folder.style_mut(ed_view()).area[0] = v,
+        F::FoAreaT => t.folder.style_mut(ed_view()).area[1] = v,
+        F::FoAreaW => t.folder.style_mut(ed_view()).area[2] = v,
+        F::FoAreaH => t.folder.style_mut(ed_view()).area[3] = v,
+        F::FoTitleX => t.folder.style_mut(ed_view()).title_pos[0] = v,
+        F::FoTitleY => t.folder.style_mut(ed_view()).title_pos[1] = v,
+        F::FoImageX => t.folder.style_mut(ed_view()).image_x = v,
+        F::FoImageY => t.folder.style_mut(ed_view()).image_y = v,
+        F::FoFlip => t.folder.style_mut(ed_view()).flip = v != 0,
+        F::FoShowArrow => t.folder.style_mut(ed_view()).show_arrow = v != 0,
+        F::FoLineScale => t.folder.style_mut(ed_view()).title_line_scale = v,
+        F::FoLineY => t.folder.style_mut(ed_view()).title_line_y = v,
+        F::FoMinScale => t.folder.style_mut(ed_view()).min_scale = v,
+    }
+    t.clamp();
+}
+

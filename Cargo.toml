@@ -1,0 +1,64 @@
+[package]
+name = "rsdock"
+version = "0.1.0"
+edition = "2021"
+authors = ["Zheneha"]
+description = "RocketDock の挙動を再現する、Windows 用の軽量なアプリケーションドック"
+license = "MIT"
+# 設定ウィンドウの「情報」のリンクに使う
+repository = "https://github.com/Zheneha/RSDock"
+
+# アプリの名前はここだけで決める（変えるときは、上の name と [[bin]] の name も）。build.rs が読んで、コードには env!("APP_NAME")・env!("APP_ID") で渡す。
+#   name         exe・設定ファイル・ログの名前
+#   display-name 画面の表示、設定のフォルダ（%APPDATA%）、スタートアップのショートカット
+#   id           二重起動の確認とマニフェストの名前（英数字だけ）
+[package.metadata]
+display-name = "RSDock"
+id = "RSDock"
+
+[[bin]]
+name = "rsdock"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "implement",
+    "Foundation_Numerics",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.58"
+
+[profile.release]
+# 時間がかかるのは Direct2D と Windows 側なので、速さは 3 と変わらず、exe が 3 割小さくなる（2026-12-24 に計測）
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
