@@ -3,3 +3,5 @@
 /docs/handoff.md
 *.log
 *.ini.tmp
+
+/assets/source/
