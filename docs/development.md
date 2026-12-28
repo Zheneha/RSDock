@@ -32,6 +32,7 @@ gnu のリンカーは日本語を含むパスに出力できません。リポ�
 
 - **インストーラー**：[Inno Setup 7](https://jrsoftware.org/isinfo.php) で `installer.iss` をコンパイルすると、`release\RSDock-Setup-<バージョン>.exe` ができます。
 - **zip**：`release\rsdock\` の中身を `release\rsdock-<バージョン>.zip` にまとめます。
+- **ハッシュ**：2 つのファイルの SHA-256 を `release\SHA256SUMS.txt` に書きます。
 
 ## ライセンスの文書
 
@@ -65,7 +66,7 @@ node tools/make-licenses.mjs
 | `src/settings/` | 設定ウィンドウとテーマエディタ |
 | `src/props.rs`、`src/colorpick.rs`、`src/eyedrop.rs` | プロパティ、色の選択、スポイト |
 | `src/menu.rs`、`src/input.rs`、`src/dialogs.rs`、`src/tray.rs` | メニュー、ダイアログ、タスクトレイ |
-| `src/ui.rs`、`src/words.rs` | 画面の部品と配色、2 か所以上の画面に出る言葉 |
+| `src/ui.rs`、`src/guides.rs`、`src/words.rs` | 画面の部品と配色、画像の上の線（切り取り・余白・縁）、2 か所以上の画面に出る言葉 |
 | `src/render.rs`、`src/frame.rs` | 描画、モニターの更新に合わせたコマの進行 |
 | `src/icons.rs`、`src/shellitem.rs`、`src/launch.rs` | アイコンの取得、シェルアイテム、起動 |
 | `src/running.rs`、`src/system.rs`、`src/sysint.rs` | 起動中のアプリと全画面の検出、モニターと DPI、自動起動・ホットキー・ごみ箱 |

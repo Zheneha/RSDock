@@ -111,7 +111,7 @@ Path=calc.exe
 |---|---|
 | `Title=` / `Path=` | 名前、対象 |
 | `Args=` / `WorkDir=` | 引数、作業フォルダ |
-| `Icon=` | 画像ファイルか `ファイル,番号`（exe や dll の中のアイコン）。空なら対象のアイコン |
+| `Icon=` | 画像ファイルか `ファイル,番号`（exe や dll の中のアイコン）。空なら対象のアイコン（URL は `icons\auto\` に保存した画像） |
 | `Run=` | `Normal`（通常）、`Maximized`（最大化）、`Minimized`（最小化） |
 | `OpenRunning=` | `Default`（本体の設定に従う）、`Always`（前面に出す）、`Never`（新しく起動） |
 | `IconScale=` / `IconMargin=` / `IconX=` / `IconY=` | 以前のアイコンの調整：拡大率（%）、余白、位置（px）。画面には出さず、書いてあれば効く |

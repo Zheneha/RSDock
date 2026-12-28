@@ -1,6 +1,6 @@
 [package]
 name = "rsdock"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 authors = ["Zheneha"]
 description = "RocketDock の挙動を再現する、Windows 用の軽量なアプリケーションドック"
