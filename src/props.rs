@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -81,6 +82,26 @@ enum Hit {
     Edit(usize),
 }
 
+/// 画像と、描画用に作ったビットマップ。描き直すたびに作らず、描画先を作り直したときだけ作り直す。
+struct Pic {
+    img: IconImage,
+    bmp: Option<(u64, ID2D1Bitmap)>,
+}
+
+impl Pic {
+    fn new(img: IconImage) -> Pic {
+        Pic { img, bmp: None }
+    }
+
+    /// 描画用のビットマップ。`g` で描き始めてから呼ぶ。
+    fn bitmap(&mut self, g: &mut Gfx) -> Option<ID2D1Bitmap> {
+        if self.bmp.as_ref().is_none_or(|b| b.0 != g.generation) {
+            self.bmp = g.bitmap(&self.img).map(|b| (g.generation, b));
+        }
+        self.bmp.as_ref().map(|b| b.1.clone())
+    }
+}
+
 struct P {
     hwnd: HWND,
     g: Gfx,
@@ -93,8 +114,8 @@ struct P {
     open_running: Option<bool>,
     wic: Option<IWICImagingFactory>,
     /// 切り取る前の画像と、切り取ったあとのプレビュー
-    whole: Option<IconImage>,
-    preview: Option<IconImage>,
+    whole: Option<Pic>,
+    preview: Option<Pic>,
     crop: IconCrop,
     /// `crop` を決めた画像（変わったら切り取りを解く）
     crop_src: String,
@@ -106,7 +127,7 @@ struct P {
     themed: bool,
     folder: PathBuf,
     source: u8,
-    thumbs: Vec<(String, Option<Option<IconImage>>)>,
+    thumbs: Vec<(String, Option<Option<Pic>>)>,
     thumb_row: usize,
     placed: Vec<(Hit, RectF)>,
     ptr: Pointer<Hit>,
@@ -373,6 +394,7 @@ fn update_preview() {
             } else {
                 icons::load(wic, &it, px)
             }
+            .map(Pic::new)
         });
         p.recrop();
     });
@@ -426,7 +448,7 @@ impl P {
     /// 切り取ったあとのプレビューを作り直す。
     fn recrop(&mut self) {
         let px = (64.0 * self.scale).round() as u32;
-        self.preview = self.whole.as_ref().map(|w| icons::crop_to(w, &self.crop, px));
+        self.preview = self.whole.as_ref().map(|w| Pic::new(icons::crop_to(&w.img, &self.crop, px)));
         self.show_values(Some(unsafe { GetFocus() }));
     }
 
@@ -484,7 +506,7 @@ impl P {
     /// 画像と線を描く。
     fn paint_crop(&mut self) {
         let (pal, area, bx) = (self.pal, crop_area(), crop_box());
-        let bmp = self.whole.clone().and_then(|i| self.g.bitmap(&i));
+        let bmp = self.whole.as_mut().and_then(|w| w.bitmap(&mut self.g));
         let Some(bmp) = bmp else {
             self.g.fill(&bx, 0.0, pal.ctl);
             self.g.text("なし", &bx, 12.0, false, pal.text3, Align::Center);
@@ -556,8 +578,8 @@ impl P {
         card(&self.g, &pal, &c1);
         let pv = RectF::new(l + PAD, c1.t + 16.0, l + PAD + 72.0, c1.t + 88.0);
         self.g.fill(&pv, 8.0, pal.ctl);
-        if let Some(img) = self.preview.clone() {
-            if let Some(b) = self.g.bitmap(&img) {
+        if let Some(pic) = self.preview.as_mut() {
+            if let Some(b) = pic.bitmap(&mut self.g) {
                 let base = pv.inflate(-4.0);
                 let adj = current_item(self).adj;
                 let size = with_dock(|d| d.cfg.icon_size).unwrap_or(48).max(1) as f32;
@@ -657,10 +679,10 @@ impl P {
             if self.thumbs[k].1.is_none() {
                 let path = self.thumbs[k].0.clone();
                 let img = self.wic.as_ref().and_then(|w| icons::load(w, &Item { icon: path, ..Default::default() }, px));
-                self.thumbs[k].1 = Some(img);
+                self.thumbs[k].1 = Some(img.map(Pic::new));
             }
-            if let Some(Some(img)) = self.thumbs[k].1.clone() {
-                if let Some(b) = self.g.bitmap(&img) {
+            if let Some(Some(pic)) = self.thumbs[k].1.as_mut() {
+                if let Some(b) = pic.bitmap(&mut self.g) {
                     let ir = RectF::new(cell.l + (cell.w() - THUMB) / 2.0, cell.t + (cell.h() - THUMB) / 2.0, 0.0, 0.0);
                     self.g.draw_bitmap(&b, &RectF::new(ir.l, ir.t, ir.l + THUMB, ir.t + THUMB), false);
                 }
@@ -879,7 +901,7 @@ fn on_click(h: Hit) {
         Hit::TrimIcon => {
             // 絵の見えている部分に、切り取りの線を合わせる
             with_p(|p| {
-                if let Some(b) = p.whole.as_ref().and_then(|i| i.opaque_bounds()) {
+                if let Some(b) = p.whole.as_ref().and_then(|w| w.img.opaque_bounds()) {
                     p.crop.area = IconCrop::around(b).area;
                     p.recrop();
                 }

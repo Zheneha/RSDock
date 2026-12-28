@@ -15,6 +15,14 @@ const APP_DIR: &str = env!("APP_NAME");
 /// `themes` があれば複製は終わっていて、これが残っていれば途中で止まっている
 const COPYING: &str = "themes.copying";
 
+/// ファイルを、ディスクに書き終わるまで待って書く。書いてから名前を変えて入れ替えるときに使う
+/// （待たないと、直後に電源が切れたときに、入れ替えたファイルが空になることがある）。
+pub fn write_through(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()
+}
+
 /// データのフォルダを決める（フォルダは作らない）。
 fn resolve(exe_dir: &Path, appdata: Option<PathBuf>, over: Option<PathBuf>) -> PathBuf {
     if let Some(d) = over.filter(|d| !d.as_os_str().is_empty()) {

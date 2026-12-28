@@ -792,7 +792,7 @@ impl Dock {
             return;
         }
         let tmp = self.cfg_path.with_extension("ini.tmp");
-        let r = std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &self.cfg_path));
+        let r = crate::datadir::write_through(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &self.cfg_path));
         match r {
             Ok(()) => {
                 *self.ini_last.borrow_mut() = text;
@@ -2180,6 +2180,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 wp.flags &= !SWP_NOZORDER;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_ENDSESSION => {
+            // Windows の終了では WM_DESTROY が来ないので、まだ保存していない変更をここで保存する
+            if wparam.0 != 0 {
+                with_dock(|d| d.save());
+                crate::log!("終了（Windows の終了）");
+            }
+            LRESULT(0)
         }
         WM_CLOSE => {
             exit(hwnd);

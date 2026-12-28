@@ -2453,7 +2453,7 @@ impl Theme {
         }
         check_writable(&folder)?;
         let tmp = folder.join("theme.ini.tmp");
-        std::fs::write(&tmp, self.to_ini())?;
+        crate::datadir::write_through(&tmp, self.to_ini().as_bytes())?;
         std::fs::rename(&tmp, folder.join("theme.ini"))
     }
 }

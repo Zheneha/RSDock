@@ -67,6 +67,8 @@ fn main() {
         // 設定・ログ・テーマ・アイコンを置くフォルダ（exe の隣に ini があれば exe のフォルダ、無ければ AppData）
         let data_dir = datadir::get();
         log::init(data_dir.join(datadir::LOG));
+        // プログラムのエラーで止まるときに、場所と理由をログに残す
+        std::panic::set_hook(Box::new(|e| crate::log!("異常終了: {e}")));
 
         // ドラッグ＆ドロップ（IDropTarget）のため OLE で初期化する（COM の初期化も含む）
         let _ = OleInitialize(None);
