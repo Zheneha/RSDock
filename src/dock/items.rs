@@ -75,7 +75,7 @@ impl Dock {
         // 別のアイコンの中央付近に止めると、離したときにフォルダにまとめる（その間は並べ替えない）
         let can_merge = !self.cfg.lock_items && self.cfg.items.get(d).map(|it| !it.separator && !it.folder).unwrap_or(false);
         let over = if can_merge && v <= lay.far_v() + 8.0 {
-            lay.slots.iter().enumerate().find(|(k, s)| *k != d && !s.sep && (u - s.center()).abs() < s.size * 0.3).map(|(k, _)| k)
+            lay.slots.iter().enumerate().find(|(k, s)| *k != d && !s.sep && (u - s.center()).abs() < s.len * 0.3).map(|(k, _)| k)
         } else {
             None
         };
@@ -154,16 +154,26 @@ impl Dock {
     pub fn insert_items(&mut self, at: usize, items: Vec<Item>) {
         let at = at.min(self.cfg.items.len());
         for (k, item) in items.into_iter().enumerate() {
-            let img = self.load_icon(&item);
+            let slot = self.icon_slot(&item);
             crate::log!("アイテムを追加: {} ({})", item.title, item.path);
             self.cfg.items.insert(at + k, item);
-            self.slots.insert(at + k, IconSlot::new(img));
+            self.slots.insert(at + k, slot);
             self.running_insert(at + k);
         }
         self.save();
         self.apply_config();
         self.dirty = true;
         self.render();
+    }
+
+    /// アイテムのアイコンを読んで、スロットにする。
+    pub(super) fn icon_slot(&self, item: &Item) -> IconSlot {
+        let mut s = IconSlot::new(self.load_icon(item));
+        // 切り取りが効いているときだけ、絵の形に合わせて幅を詰める
+        if s.img.is_some() && !item.crop.is_default() && !self.uses_theme_icon(item) {
+            s.shape = item.crop.shape();
+        }
+        s
     }
 
     /// アイテムのアイコンを読む（ごみ箱は空／いっぱい、ドックの設定は歯車）。
@@ -177,10 +187,10 @@ impl Dock {
             }
             if crate::sysint::is_recycle_bin(&item.path) {
                 let spec = crate::sysint::recycle_icon(self.recycle_full.unwrap_or_else(crate::sysint::recycle_full));
-                return icons::load(&self.wic, &Item { icon: spec, ..Default::default() }, self.icon_px);
+                return icons::load(&self.wic, &Item { icon: spec, crop: item.crop, ..Default::default() }, self.icon_px);
             }
             if item.path.trim().eq_ignore_ascii_case(crate::config::DOCK_SETTINGS_PATH) {
-                return icons::load(&self.wic, &Item { path: "ms-settings:".into(), ..Default::default() }, self.icon_px);
+                return icons::load(&self.wic, &Item { path: "ms-settings:".into(), crop: item.crop, ..Default::default() }, self.icon_px);
             }
         }
         icons::load(&self.wic, item, self.icon_px)
@@ -196,6 +206,11 @@ impl Dock {
             }
         }
         icons::load(&self.wic, item, px)
+    }
+
+    /// アイテムに、テーマのアイコンが使われるか（切り取りは効かない）。
+    pub fn uses_theme_icon(&self, item: &Item) -> bool {
+        item.icon.trim().is_empty() && self.theme_icon(item).is_some()
     }
 
     /// テーマのアイコンの表から、アイテムに当てるアイコンを探す。
@@ -236,8 +251,7 @@ impl Dock {
         match addr {
             crate::props::Addr::Dock(i) if i < self.cfg.items.len() => {
                 self.cfg.items[i] = item;
-                let img = self.load_icon(&self.cfg.items[i].clone());
-                self.slots[i] = IconSlot::new(img);
+                self.slots[i] = self.icon_slot(&self.cfg.items[i]);
                 self.save();
                 self.apply_config();
                 self.dirty = true;
@@ -355,7 +369,7 @@ impl Dock {
             lay.slots
                 .iter()
                 .enumerate()
-                .find(|(k, s)| Some(*k) != self.drop_gap && !s.sep && (u - s.center()).abs() < s.size * 0.3)
+                .find(|(k, s)| Some(*k) != self.drop_gap && !s.sep && (u - s.center()).abs() < s.len * 0.3)
                 .map(|(k, _)| k)
         } else {
             None

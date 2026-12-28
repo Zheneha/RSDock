@@ -12,13 +12,14 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{open_running_key, Item, RunMode};
+use crate::config::{open_running_key, IconAdjust, IconCrop, Item, RunMode};
 use crate::dialogs;
 use crate::dock::with_dock;
 use crate::icons::{self, wide, IconImage};
+use crate::guides;
 use crate::layout::RectF;
 use crate::ui::{self, colorref, get_text, set_text, ui_font, Align, Gfx, Palette, Pointer, St, WM_MOUSELEAVE};
 
@@ -30,9 +31,14 @@ pub enum Addr {
     Child(usize, usize),
 }
 
-const W: f32 = 600.0;
-const H: f32 = 900.0;
+const W: f32 = 1020.0;
+const H: f32 = 760.0;
 const M: f32 = 20.0;
+/// 左の列（名前・アイコン・起動）の幅。右の列は「アイコンの調整」
+const COL_W: f32 = 560.0;
+/// 線を動かす画像の欄の一辺と、その中で線を動かせる範囲までの余白
+const CROP_BOX: f32 = 368.0;
+const CROP_PAD: f32 = 12.0;
 const PAD: f32 = 16.0;
 const THUMB: f32 = 48.0;
 const THUMB_CELL: f32 = 60.0;
@@ -45,13 +51,9 @@ const E_ICON: usize = 1;
 const E_TARGET: usize = 2;
 const E_DIR: usize = 3;
 const E_ARGS: usize = 4;
-/// アイコンの調整（拡大率・余白・位置 横・縦）
-const E_SCALE: usize = 5;
-const E_MARGIN: usize = 6;
-const E_DX: usize = 7;
-const E_DY: usize = 8;
-const EDITS: usize = 9;
-const NUM_EDITS: [usize; 4] = [E_SCALE, E_MARGIN, E_DX, E_DY];
+/// 切り取りと余白の数値（左・上・右・下。`guides` の線の番号の順）
+const E_LINE: usize = 5;
+const EDITS: usize = E_LINE + 8;
 const EDIT_ID0: usize = 101;
 const TIMER_PREVIEW: usize = 1;
 
@@ -65,6 +67,8 @@ enum Hit {
     Source(u8),
     OpenThemeIcons,
     ResetAdjust,
+    TrimIcon,
+    PadEach,
     Thumb(usize),
     BrowseTarget,
     BrowseDir,
@@ -86,7 +90,18 @@ struct P {
     run: RunMode,
     open_running: Option<bool>,
     wic: Option<IWICImagingFactory>,
+    /// 切り取る前の画像と、切り取ったあとのプレビュー
+    whole: Option<IconImage>,
     preview: Option<IconImage>,
+    crop: IconCrop,
+    /// `crop` を決めた画像（変わったら切り取りを解く）
+    crop_src: String,
+    /// 余白の上下左右を個別に設定するか
+    pad_each: bool,
+    /// ドラッグしている線と、つかんだときの値
+    crop_drag: Option<(usize, IconCrop)>,
+    /// テーマのアイコンが使われていて、切り取りが効かない
+    themed: bool,
     folder: PathBuf,
     source: u8,
     thumbs: Vec<(String, Option<Option<IconImage>>)>,
@@ -178,10 +193,6 @@ pub fn open(addr: Addr) {
         set_text(edits[E_TARGET], &item.path);
         set_text(edits[E_DIR], &item.work_dir);
         set_text(edits[E_ARGS], &item.args);
-        set_text(edits[E_SCALE], &item.adj.scale.to_string());
-        set_text(edits[E_MARGIN], &item.adj.margin.to_string());
-        set_text(edits[E_DX], &item.adj.dx.to_string());
-        set_text(edits[E_DY], &item.adj.dy.to_string());
 
         let pal = ui::palette();
         ui::apply_titlebar(hwnd, pal.dark);
@@ -197,9 +208,15 @@ pub fn open(addr: Addr) {
                 addr,
                 run: item.run,
                 open_running: item.open_running,
+                crop: item.crop,
+                crop_src: crop_src(&item),
+                pad_each: pad_differs(&item.crop),
+                crop_drag: None,
+                themed: false,
                 item,
                 edits,
                 wic,
+                whole: None,
                 preview: None,
                 folder,
                 source: 0,
@@ -233,13 +250,15 @@ pub fn close() {
 /// メッセージループから呼ぶ: Tab での移動、Enter（OK）、Esc（キャンセル）。処理したら true。
 pub fn pre_translate(msg: &MSG) -> bool {
     let Some(h) = hwnd() else { return false };
-    if msg.message == WM_KEYDOWN && (msg.wParam.0 == 0x26 || msg.wParam.0 == 0x28) {
-        if let Some(k) = NUM_EDITS.iter().copied().find(|k| edit_of(*k) == msg.hwnd) {
-            let step = if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0 { 10 } else { 1 };
+    // 数値の欄の ↑/↓。Shift を押していれば 10 倍動かす
+    if msg.message == WM_KEYDOWN && matches!(msg.wParam.0, 0x26 | 0x28) {
+        if let Some(k) = (0..8).find(|k| edit_of(E_LINE + k) == msg.hwnd) {
+            let step = if unsafe { GetKeyState(0x10) } < 0 { 10 } else { 1 };
             let d = if msg.wParam.0 == 0x26 { step } else { -step };
-            let def = if k == E_SCALE { 100 } else { 0 };
-            let cur = crate::settings::parse_num(&get_text(msg.hwnd)).unwrap_or(def);
-            set_text(msg.hwnd, &(cur + d).to_string());
+            with_p(|p| {
+                p.set_line(k, p.line_value(k) + d);
+                p.show_values(None);
+            });
             unsafe {
                 SendMessageW(msg.hwnd, 0x00B1 /* EM_SETSEL */, WPARAM(0), LPARAM(-1));
             }
@@ -279,13 +298,52 @@ fn current_item(p: &P) -> Item {
     it.args = get_text(p.edits[E_ARGS]).trim().to_string();
     it.run = p.run;
     it.open_running = p.open_running;
-    let num = |k: usize, d: i32| crate::settings::parse_num(&get_text(p.edits[k])).unwrap_or(d);
-    it.adj.scale = num(E_SCALE, 100);
-    it.adj.margin = num(E_MARGIN, 0);
-    it.adj.dx = num(E_DX, 0);
-    it.adj.dy = num(E_DY, 0);
-    it.adj.clamp();
+    // 別の画像に変えたら、前の画像で決めた範囲は使わない
+    it.crop = if crop_src(&it) == p.crop_src { p.crop } else { IconCrop::default() };
     it
+}
+
+/// 余白が辺ごとに違うか。
+fn pad_differs(c: &IconCrop) -> bool {
+    c.pad.iter().any(|v| *v != c.pad[0])
+}
+
+/// 数値の欄の表示（% で、小数 1 桁まで）。
+fn percent(v: i32) -> String {
+    if v % 10 == 0 { (v / 10).to_string() } else { format!("{:.1}", v as f32 / 10.0) }
+}
+
+/// アイコンの元（アイコンの指定、無ければ対象）。
+fn crop_src(it: &Item) -> String {
+    let icon = it.icon.trim();
+    if icon.is_empty() { it.path.trim() } else { icon }.to_lowercase()
+}
+
+/// 線をドラッグしたあとの値。`start` はつかんだときの値、`v` は画像の端から内側への距離（外側ならマイナス）。
+/// 切り取りも余白も 0 の辺では 2 本が重なっているので、内側へ動かせば切り取り、外側へ動かせば余白にする。
+fn drag_line(start: IconCrop, k: usize, v: i32, each: bool) -> IconCrop {
+    let side = k % 4;
+    let both = start.cut(side) == 0 && start.pad[side] == 0;
+    let mut c = start;
+    if if both { v >= 0 } else { k < 4 } {
+        c.set_cut(side, v);
+    } else {
+        c.set_pad(side, -v, each);
+    }
+    c
+}
+
+/// 画像を出す欄。
+fn crop_box() -> RectF {
+    let (l, t) = (W - M - PAD - CROP_BOX, M + 28.0 + PAD);
+    RectF::new(l, t, l + CROP_BOX, t + CROP_BOX)
+}
+
+/// 画像を描く場所。周りに、余白を付けるための空きを残す。
+fn crop_area() -> RectF {
+    let all = CROP_BOX - 2.0 * CROP_PAD;
+    let gap = all * IconCrop::OUT as f32 / (IconCrop::FULL + 2 * IconCrop::OUT) as f32;
+    crop_box().inflate(-CROP_PAD - gap)
 }
 
 /// テーマのアイコンのフォルダ（使っているテーマのフォルダの icons）
@@ -295,9 +353,16 @@ fn theme_icon_folder() -> PathBuf {
 
 fn update_preview() {
     with_p(|p| {
-        let it = current_item(p);
-        let px = (64.0 * p.scale).round() as u32;
-        p.preview = p.wic.as_ref().and_then(|wic| {
+        let mut it = current_item(p);
+        if p.crop != it.crop {
+            p.crop = it.crop;
+            p.pad_each = pad_differs(&p.crop);
+        }
+        p.crop_src = crop_src(&it);
+        p.themed = with_dock(|d| d.uses_theme_icon(&it)).unwrap_or(false);
+        it.crop = IconCrop::default();
+        let px = (crop_area().w() * p.scale).round() as u32;
+        p.whole = p.wic.as_ref().and_then(|wic| {
             if it.icon.is_empty() && crate::sysint::is_recycle_bin(&it.path) {
                 let spec = crate::sysint::recycle_icon(crate::sysint::recycle_full());
                 icons::load(wic, &Item { icon: spec, ..Default::default() }, px)
@@ -307,6 +372,7 @@ fn update_preview() {
                 icons::load(wic, &it, px)
             }
         });
+        p.recrop();
     });
     invalidate();
 }
@@ -320,7 +386,7 @@ fn invalidate() {
 }
 
 fn thumb_cols() -> usize {
-    (((W - 2.0 * M - 2.0 * PAD) / THUMB_CELL).floor() as usize).max(1)
+    (((COL_W - 2.0 * PAD) / THUMB_CELL).floor() as usize).max(1)
 }
 
 fn card(g: &Gfx, pal: &Palette, r: &RectF) {
@@ -331,6 +397,94 @@ fn card(g: &Gfx, pal: &Palette, r: &RectF) {
 impl P {
     fn st(&self, h: Hit) -> St {
         self.ptr.st(h)
+    }
+
+    /// 切り取ったあとのプレビューを作り直す。
+    fn recrop(&mut self) {
+        let px = (64.0 * self.scale).round() as u32;
+        self.preview = self.whole.as_ref().map(|w| icons::crop_to(w, &self.crop, px));
+        self.show_values(Some(unsafe { GetFocus() }));
+    }
+
+    /// 数値の欄を今の値にする。入力中の欄（`typing`）は書き換えない。
+    fn show_values(&self, typing: Option<HWND>) {
+        for k in 0..8 {
+            let (e, s) = (self.edits[E_LINE + k], percent(self.line_value(k)));
+            if Some(e) != typing && get_text(e) != s {
+                set_text(e, &s);
+            }
+        }
+    }
+
+    /// 線 `k` の値（0..4 = 切り取り、4..8 = 余白）。
+    fn line_value(&self, k: usize) -> i32 {
+        if k < 4 { self.crop.cut(k) } else { self.crop.pad[k - 4] }
+    }
+
+    fn set_line(&mut self, k: usize, v: i32) {
+        if k < 4 {
+            self.crop.set_cut(k, v);
+        } else {
+            self.crop.set_pad(k - 4, v, self.pad_each);
+        }
+        self.recrop();
+    }
+
+    /// 線の位置。切り取りは画像の端から内側へ、余白は画像の端から外側へ測る。
+    fn crop_lines(&self) -> [f32; 8] {
+        let a = crop_area();
+        let s = a.w() / IconCrop::FULL as f32;
+        let cut = guides::lines(&a, std::array::from_fn(|k| self.crop.cut(k) as f32 * s));
+        let pad = guides::lines(&a, self.crop.pad.map(|v| -v as f32 * s));
+        std::array::from_fn(|k| if k < 4 { cut[k] } else { pad[k - 4] })
+    }
+
+    /// 点の近くにある線。
+    fn crop_line_at(&self, x: f32, y: f32) -> Option<usize> {
+        let ok = self.whole.is_some() && crop_box().contains(x, y);
+        ok.then(|| guides::nearest(&self.crop_lines(), x, y, |_| true)).flatten()
+    }
+
+    /// 線を点までドラッグする。変わったら true。
+    fn drag_crop(&mut self, x: f32, y: f32) -> bool {
+        let Some((k, start)) = self.crop_drag else { return false };
+        let (old, a) = (self.crop, crop_area());
+        let v = (guides::inset(&a, k, x, y) * IconCrop::FULL as f32 / a.w()).round() as i32;
+        self.crop = drag_line(start, k, v, self.pad_each);
+        if self.crop != old {
+            self.recrop();
+        }
+        self.crop != old
+    }
+
+    /// 画像と線を描く。
+    fn paint_crop(&mut self) {
+        let (pal, area, bx) = (self.pal, crop_area(), crop_box());
+        let bmp = self.whole.clone().and_then(|i| self.g.bitmap(&i));
+        let Some(bmp) = bmp else {
+            self.g.fill(&bx, 0.0, pal.ctl);
+            self.g.text("なし", &bx, 12.0, false, pal.text3, Align::Center);
+            return;
+        };
+        self.g.clip(&bx);
+        guides::checker(&self.g, &bx);
+        self.g.draw_bitmap(&bmp, &area, false);
+        // 切り取る部分を薄くする
+        let at = self.crop_lines();
+        let f = RectF::new(at[0], at[1], at[2], at[3]);
+        for o in [
+            RectF::new(area.l, area.t, area.r, f.t),
+            RectF::new(area.l, f.b, area.r, area.b),
+            RectF::new(area.l, f.t, f.l, f.b),
+            RectF::new(f.r, f.t, area.r, f.b),
+        ] {
+            if !o.is_empty() {
+                self.g.fill_a(&o, 0.0, 0xFFFFFF, 0.65);
+            }
+        }
+        guides::draw(&self.g, &bx, &at, |_| true);
+        self.g.unclip();
+        self.g.stroke(&bx, 0.0, pal.card_border, 1.0);
     }
 
     fn place_edit(&mut self, k: usize, r: &RectF) {
@@ -371,7 +525,7 @@ impl P {
             return;
         }
         self.placed.clear();
-        let (l, r) = (M, W - M);
+        let (l, r) = (M, M + COL_W);
 
         // 名前とプレビュー
         let c1 = RectF::new(l, M, r, M + 104.0);
@@ -384,7 +538,7 @@ impl P {
                 let adj = current_item(self).adj;
                 let size = with_dock(|d| d.cfg.icon_size).unwrap_or(48).max(1) as f32;
                 let ir = base.adjusted(&adj, base.w() / size);
-                if !adj.is_default() {
+                if !adj.is_default() || self.crop.pad != [0; 4] {
                     self.g.stroke(&base, 4.0, pal.text3, 1.0);
                 }
                 self.g.clip(&pv);
@@ -471,32 +625,8 @@ impl P {
             self.g.text(&t, &RectF::new(l + PAD, c2.b - 22.0, r - PAD, c2.b - 4.0), 11.0, false, pal.text3, Align::Right);
         }
 
-        // アイコンの調整
-        y = c2.b + 16.0;
-        self.g.text("アイコンの調整", &RectF::new(l, y, r, y + 22.0), 14.0, true, pal.text, Align::Left);
-        self.g.text("このアイテムだけに効く。余白はプラスで小さく、マイナスで大きくなる", &RectF::new(l + 120.0, y, r, y + 22.0), 11.0, false, pal.text3, Align::Right);
-        y += 28.0;
-        let c4 = RectF::new(l, y, r, y + 104.0);
-        card(&self.g, &pal, &c4);
-        let mut ry = c4.t + PAD;
-        let cols = [(E_SCALE, "拡大率", "%"), (E_MARGIN, "余白", "px")];
-        let cols2 = [(E_DX, "位置（横）", "px"), (E_DY, "位置（縦）", "px")];
-        for row in [cols, cols2] {
-            let mut cx = l + PAD;
-            for (k, label, unit) in row {
-                self.g.text(label, &RectF::new(cx, ry, cx + 84.0, ry + 32.0), 14.0, false, pal.text, Align::Left);
-                self.place_edit(k, &RectF::new(cx + 88.0, ry, cx + 168.0, ry + 32.0));
-                self.g.text(unit, &RectF::new(cx + 174.0, ry, cx + 200.0, ry + 32.0), 13.0, false, pal.text2, Align::Left);
-                cx += 220.0;
-            }
-            ry += 40.0;
-        }
-        let rb = "元に戻す";
-        let rbw = ui::button_width(&mut self.g, rb);
-        self.button(Hit::ResetAdjust, RectF::new(r - PAD - rbw, c4.t + PAD, r - PAD, c4.t + PAD + 32.0), rb, false);
-
         // 起動
-        y = c4.b + 16.0;
+        y = c2.b + 16.0;
         self.g.text("起動", &RectF::new(l, y, r, y + 22.0), 14.0, true, pal.text, Align::Left);
         y += 28.0;
         let c3 = RectF::new(l, y, r, y + 212.0);
@@ -529,8 +659,64 @@ impl P {
         ui::combo(&mut self.g, &pal, &cr, open_running_label(self.open_running), st);
         self.placed.push((Hit::OpenRunning, cr));
 
+        // 右の列: アイコンの調整
+        let (al, ar) = (r + 20.0, W - M);
+        self.g.text("アイコンの調整", &RectF::new(al, M, ar, M + 22.0), 14.0, true, pal.text, Align::Left);
+        self.g.text("このアイテムだけに効く", &RectF::new(al + 120.0, M, ar, M + 22.0), 11.0, false, pal.text3, Align::Right);
+        let c4 = RectF::new(al, M + 28.0, ar, c3.b);
+        card(&self.g, &pal, &c4);
+        self.paint_crop();
+        let (tl, tr) = (al + PAD, ar - PAD);
+        // 凡例を兼ねた数値の表
+        let mut ry = c4.t + PAD + CROP_BOX + 10.0;
+        let (first, gap) = (tl + 104.0, 6.0);
+        let cw = (tr - first - 3.0 * gap) / 4.0;
+        let col = |k: usize| first + k as f32 * (cw + gap);
+        self.g.text("単位は %", &RectF::new(tl, ry, first, ry + 18.0), 12.0, false, pal.text2, Align::Left);
+        for (k, t) in ["左", "上", "右", "下"].into_iter().enumerate() {
+            self.g.text(t, &RectF::new(col(k), ry, col(k) + cw, ry + 18.0), 12.0, false, pal.text2, Align::Center);
+        }
+        ry += 22.0;
+        for (first_line, text) in [(0, "切り取り"), (4, "余白")] {
+            guides::legend(&mut self.g, &pal, &RectF::new(tl, ry, first, ry + 32.0), first_line, 24.0, text);
+            // 余白を個別に設定しない間は、4 辺で 1 つの欄にする
+            let one = first_line == 4 && !self.pad_each;
+            for k in 0..4 {
+                let e = E_LINE + first_line + k;
+                if !one || k == 0 {
+                    let last = if one { 3 } else { k };
+                    self.place_edit(e, &RectF::new(col(k), ry, col(last) + cw, ry + 32.0));
+                }
+                unsafe {
+                    let _ = ShowWindow(self.edits[e], if one && k > 0 { SW_HIDE } else { SW_SHOWNA });
+                }
+            }
+            ry += 38.0;
+        }
+        let ck = RectF::new(tl, ry + 2.0, tl + 20.0, ry + 22.0);
+        let st = self.st(Hit::PadEach);
+        ui::checkbox(&mut self.g, &pal, &ck, self.pad_each, st);
+        let text = "余白の上下左右を個別に設定";
+        let tw = self.g.measure(text, 14.0, false).ceil() + 2.0;
+        self.g.text(text, &RectF::new(ck.r + 8.0, ry, ck.r + 8.0 + tw, ry + 24.0), 14.0, false, pal.text, Align::Left);
+        self.placed.push((Hit::PadEach, RectF::new(tl, ry, ck.r + 8.0 + tw, ry + 24.0)));
+        let help = if self.themed {
+            "テーマのアイコンを使っているので、この調整は効かない。"
+        } else {
+            "線をドラッグするか、数値で調整する。どちらの線も画像の端から測る。\n切り取って余白を付けた全体が、アイコンの大きさになる。"
+        };
+        self.g.text_wrap(help, &RectF::new(tl, ry + 30.0, tr, ry + 66.0), 12.0, pal.text2);
+        let rb = "元に戻す";
+        let rbw = ui::button_width(&mut self.g, rb);
+        self.button(Hit::ResetAdjust, RectF::new(tr - rbw, c4.b - PAD - 32.0, tr, c4.b - PAD), rb, false);
+        let tb = "余白を削る";
+        let tbw = ui::button_width(&mut self.g, tb);
+        let tx = tr - rbw - 8.0;
+        self.button(Hit::TrimIcon, RectF::new(tx - tbw, c4.b - PAD - 32.0, tx, c4.b - PAD), tb, false);
+
         // OK・キャンセル
         let by = c3.b + 16.0;
+        let r = W - M;
         let (ok, cancel) = ("OK", "キャンセル");
         let cw = ui::button_width(&mut self.g, cancel);
         let ow = ui::button_width(&mut self.g, ok);
@@ -627,9 +813,32 @@ fn on_click(h: Hit) {
             crate::launch::open_file(&dir);
         }
         Hit::ResetAdjust => {
-            for (k, v) in [(E_SCALE, "100"), (E_MARGIN, "0"), (E_DX, "0"), (E_DY, "0")] {
-                set_text(edit_of(k), v);
-            }
+            with_p(|p| {
+                p.crop = IconCrop::default();
+                p.pad_each = false;
+                // 以前のバージョンの数値の調整（画面には出さない）も戻す
+                p.item.adj = IconAdjust::default();
+                p.recrop();
+            });
+        }
+        Hit::TrimIcon => {
+            // 絵の見えている部分に、切り取りの線を合わせる
+            with_p(|p| {
+                if let Some(b) = p.whole.as_ref().and_then(|i| i.opaque_bounds()) {
+                    p.crop.area = IconCrop::around(b).area;
+                    p.recrop();
+                }
+            });
+        }
+        Hit::PadEach => {
+            with_p(|p| {
+                p.pad_each = !p.pad_each;
+                if !p.pad_each {
+                    // 欄が 1 つになるので、4 辺を左の値にそろえる
+                    p.set_line(4, p.line_value(4));
+                }
+                p.show_values(None);
+            });
         }
         Hit::Thumb(k) => {
             if let Some(path) = with_p(|p| p.thumbs.get(k).map(|t| t.0.clone())).flatten() {
@@ -682,6 +891,13 @@ fn on_click(h: Hit) {
             let _ = SetFocus(edit_of(k));
         },
     }
+    // 入力中だった余白の欄が隠れるなら、入力を終える
+    let hidden = with_p(|p| !p.pad_each && p.edits[E_LINE + 5..].contains(&unsafe { GetFocus() }));
+    if hidden == Some(true) {
+        unsafe {
+            let _ = SetFocus(owner);
+        }
+    }
     invalidate();
 }
 
@@ -706,6 +922,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
             let changed = with_p(|p| {
                 p.ptr.track(hwnd);
+                if p.crop_drag.is_some() {
+                    return p.drag_crop(x / p.scale, y / p.scale);
+                }
                 let h = p.hit(x / p.scale, y / p.scale);
                 p.ptr.move_to(h)
             })
@@ -724,6 +943,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             // 離すまでマウスを捕まえる
             let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
             let pressed = with_p(|p| {
+                let (cx, cy) = (x / p.scale, y / p.scale);
+                if let Some(k) = p.crop_line_at(cx, cy) {
+                    p.crop_drag = Some((k, p.crop));
+                    return true;
+                }
                 let h = p.hit(x / p.scale, y / p.scale);
                 p.ptr.down(h);
                 h.is_some()
@@ -732,12 +956,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if pressed {
                 SetCapture(hwnd);
             }
+            if with_p(|p| p.crop_drag.is_some()).unwrap_or(false) {
+                // 数値の入力を終える（ドラッグに合わせて欄の値を変えられるように）
+                let _ = SetFocus(hwnd);
+            }
             invalidate();
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
             let h = with_p(|p| {
+                p.crop_drag = None;
                 let at = p.hit(x / p.scale, y / p.scale);
                 p.ptr.hover = at;
                 p.ptr.up(at)
@@ -752,10 +981,26 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let k = with_p(|p| p.crop_drag.map(|d| d.0).or_else(|| p.crop_line_at(pt.x as f32 / p.scale, pt.y as f32 / p.scale))).flatten();
+                if let Some(k) = k {
+                    SetCursor(LoadCursorW(None, guides::cursor(k)).unwrap_or_default());
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CAPTURECHANGED => {
             // ほかへ捕まえられたら、押した状態を解く
             if HWND(lparam.0 as *mut _) != hwnd {
-                with_p(|p| p.ptr.press = None);
+                with_p(|p| {
+                    p.ptr.press = None;
+                    p.crop_drag = None;
+                });
                 invalidate();
             }
             LRESULT(0)
@@ -798,8 +1043,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     if matches!(code, 0x0100 | 0x0200) {
                         invalidate();
                     }
-                    if code == 0x0300 && NUM_EDITS.iter().any(|k| id == EDIT_ID0 + k) {
-                        invalidate();
+                    if let Some(k) = id.checked_sub(EDIT_ID0 + E_LINE).filter(|k| *k < 8) {
+                        if code == 0x0200 {
+                            // 範囲の外の値や読めない文字を、今の値に直す
+                            with_p(|p| p.show_values(None));
+                        } else if code == 0x0300 {
+                            // プログラムから書き換えたときは、欄の中身が今の値と同じなので何もしない
+                            let text = get_text(edit_of(E_LINE + k));
+                            let changed = with_p(|p| {
+                                let v = crate::settings::parse_decimal(&text).map(|v| (v * 10.0).round() as i32);
+                                let v = v.filter(|_| GetFocus() == p.edits[E_LINE + k] && text != percent(p.line_value(k)));
+                                v.map(|v| p.set_line(k, v)).is_some()
+                            });
+                            if changed == Some(true) {
+                                invalidate();
+                            }
+                        }
                     }
                     if code == 0x0300 && (id == EDIT_ID0 + E_ICON || id == EDIT_ID0 + E_TARGET) {
                         SetTimer(hwnd, TIMER_PREVIEW, 300, None);
@@ -852,5 +1111,34 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_move_one_at_a_time() {
+        let start = IconCrop { area: [100, 0, 900, 1000], pad: [50, 0, 0, 0] };
+        // 切り取りを動かしても余白は変わらず、余白を動かしても切り取りは変わらない
+        assert_eq!(drag_line(start, 0, 300, true), IconCrop { area: [300, 0, 900, 1000], ..start });
+        assert_eq!(drag_line(start, 0, -30, true), IconCrop { area: [0, 0, 900, 1000], ..start });
+        assert_eq!(drag_line(start, 4, -120, true), IconCrop { pad: [120, 0, 0, 0], ..start });
+        assert_eq!(drag_line(start, 4, 30, true), IconCrop { pad: [0; 4], ..start });
+        assert_eq!(drag_line(start, 4, -120, false), IconCrop { pad: [120; 4], ..start });
+        // 重なっている辺は、動かした向きで決まる
+        for k in [1, 5] {
+            assert_eq!(drag_line(start, k, 40, true), IconCrop { area: [100, 40, 900, 1000], ..start });
+            assert_eq!(drag_line(start, k, -40, true), IconCrop { pad: [50, 40, 0, 0], ..start });
+        }
+    }
+
+    #[test]
+    fn percent_text() {
+        for (v, s) in [(0, "0"), (122, "12.2"), (200, "20"), (5, "0.5")] {
+            assert_eq!(percent(v), s);
+            assert_eq!(crate::settings::parse_decimal(s).map(|x| (x * 10.0).round() as i32), Some(v));
+        }
     }
 }

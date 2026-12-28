@@ -114,7 +114,9 @@ Path=calc.exe
 | `Icon=` | 画像ファイルか `ファイル,番号`（exe や dll の中のアイコン）。空なら対象のアイコン |
 | `Run=` | `Normal`（通常）、`Maximized`（最大化）、`Minimized`（最小化） |
 | `OpenRunning=` | `Default`（本体の設定に従う）、`Always`（前面に出す）、`Never`（新しく起動） |
-| `IconScale=` / `IconMargin=` / `IconX=` / `IconY=` | アイコンの調整：拡大率（%）、余白、位置（px） |
+| `IconScale=` / `IconMargin=` / `IconX=` / `IconY=` | 以前のアイコンの調整：拡大率（%）、余白、位置（px）。画面には出さず、書いてあれば効く |
+| `IconCrop=` | アイコンの画像のうち使う範囲：左,上,右,下（画像の左上からの位置。0.1% 単位で 0〜1000） |
+| `IconPad=` | 使う範囲の外側に付ける余白：左,上,右,下（0.1% 単位で 0〜200） |
 
 `Path=` には、ファイル、フォルダ、ショートカット、URL とプロトコル（`ms-settings:` など）、特殊フォルダ（`shell:Downloads`、`::{CLSID}`）、ストアアプリ（`shell:AppsFolder\` のあとにアプリの ID）を書けます。ファイル名だけを書いたときや書いた場所にファイルが無いときは、PATH や Windows に登録されたアプリから探します。
 

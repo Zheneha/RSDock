@@ -238,6 +238,8 @@ pub struct Item {
     pub open_running: Option<bool>,
     /// アイコンの見た目の調整（大きさ・余白・位置）
     pub adj: IconAdjust,
+    /// アイコンの画像のうち、使う範囲
+    pub crop: IconCrop,
     /// このバージョンが知らないキーと、利用者が書いたコメント（保存するときにそのまま残す）
     pub extra: Vec<String>,
     /// 解釈できない値などの、元の行
@@ -272,6 +274,94 @@ impl IconAdjust {
         self.margin = lim::c(self.margin, lim::ADJ_MARGIN);
         self.dx = lim::c(self.dx, lim::ADJ_POS);
         self.dy = lim::c(self.dy, lim::ADJ_POS);
+    }
+}
+
+/// アイコンの画像のうち使う範囲と、その外側に付ける余白（どちらも 左, 上, 右, 下）。画像を収めた正方形を 1000 とした
+/// 0.1% 単位で持つ（読み込む画像の大きさが変わっても、同じ所を指すように）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IconCrop {
+    /// 使う範囲。画像の左上からの位置
+    pub area: [i32; 4],
+    /// 切り取った絵の外側に付ける余白の幅
+    pub pad: [i32; 4],
+}
+
+impl Default for IconCrop {
+    fn default() -> Self {
+        IconCrop::new([0, 0, IconCrop::FULL, IconCrop::FULL])
+    }
+}
+
+impl IconCrop {
+    pub const FULL: i32 = 1000;
+    /// 範囲の幅と高さの最小
+    pub const MIN: i32 = 20;
+    /// 1 辺に付けられる余白の最大
+    pub const OUT: i32 = 200;
+
+    pub const fn new(area: [i32; 4]) -> IconCrop {
+        IconCrop { area, pad: [0; 4] }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == IconCrop::default()
+    }
+
+    /// 余白を含めた幅と高さ。これがアイコンの大きさになる。
+    pub fn shape(&self) -> (f32, f32) {
+        let ([l, t, r, b], [pl, pt, pr, pb]) = (self.area, self.pad);
+        ((r - l + pl + pr) as f32, (b - t + pt + pb) as f32)
+    }
+
+    /// 画像の辺 `k`（左・上・右・下）から、どれだけ切り取るか。
+    pub fn cut(&self, k: usize) -> i32 {
+        if k < 2 { self.area[k] } else { Self::FULL - self.area[k] }
+    }
+
+    /// 辺 `k` から切り取る幅を変える。余白は変えない。
+    pub fn set_cut(&mut self, k: usize, v: i32) {
+        let v = v.clamp(0, Self::FULL - Self::MIN - self.cut((k + 2) % 4));
+        self.area[k] = if k < 2 { v } else { Self::FULL - v };
+    }
+
+    /// 辺 `k` に付ける余白を変える。`each` でなければ 4 辺とも同じにする。
+    pub fn set_pad(&mut self, k: usize, v: i32, each: bool) {
+        let v = v.clamp(0, Self::OUT);
+        if each {
+            self.pad[k] = v;
+        } else {
+            self.pad = [v; 4];
+        }
+    }
+
+    /// 画像の幅・高さに対する割合（左, 上, 右, 下）を囲む、いちばん小さい範囲。
+    pub fn around((l, t, r, b): (f32, f32, f32, f32)) -> IconCrop {
+        let span = |a: f32, b: f32| {
+            let full = Self::FULL as f32;
+            let (a, b) = ((a * full + 0.01).floor() as i32, (b * full - 0.01).ceil() as i32);
+            let a = a.clamp(0, Self::FULL - Self::MIN);
+            (a, b.clamp(a + Self::MIN, Self::FULL))
+        };
+        let ((l, r), (t, b)) = (span(l, r), span(t, b));
+        IconCrop::new([l, t, r, b])
+    }
+
+    /// 「左,上,右,下」の 4 つの数。
+    fn four(v: &str) -> Option<[i32; 4]> {
+        v.split(',').map(|x| x.trim().parse().ok()).collect::<Option<Vec<i32>>>()?.try_into().ok()
+    }
+
+    /// 余白を読む。数が合わない、マイナス、大きすぎるものは None。
+    fn parse_pad(v: &str) -> Option<[i32; 4]> {
+        Self::four(v).filter(|p| p.iter().all(|x| (0..=Self::OUT).contains(x)))
+    }
+
+    /// 使う範囲を読む。数が合わない、画像の外、狭すぎるものは None。
+    fn parse_area(v: &str) -> Option<[i32; 4]> {
+        let c = Self::four(v)?;
+        let ok = c.iter().all(|x| (0..=Self::FULL).contains(x)) && c[2] - c[0] >= Self::MIN && c[3] - c[1] >= Self::MIN;
+        ok.then_some(c)
     }
 }
 
@@ -508,6 +598,7 @@ fn generated_comments() -> &'static std::collections::HashSet<String> {
         // すべての種類のコメントが出る設定を作って書き、そのコメントを集める
         let mut c = Config::default();
         c.items[0].adj.scale = 120;
+        c.items[0].crop = IconCrop { area: [100, 0, 1000, 1000], pad: [100; 4] };
         c.items.push(Item { folder: true, children: vec![Item::from_path("x")], ..Default::default() });
         c.items.push(Item::separator());
         let mut set: std::collections::HashSet<String> = c.render(None).lines().filter(|l| l.starts_with(';')).map(String::from).collect();
@@ -819,6 +910,8 @@ impl Config {
                     "run" => Some(!RunMode::ALL.iter().any(|x| x.key().eq_ignore_ascii_case(v))),
                     "openrunning" => Some(parse_open_running(v).is_none() && !v.eq_ignore_ascii_case("default")),
                     "iconscale" | "iconmargin" | "iconx" | "icony" => Some(v.trim().parse::<i32>().is_err()),
+                    "iconcrop" => Some(IconCrop::parse_area(v).is_none()),
+                    "iconpad" => Some(IconCrop::parse_pad(v).is_none()),
                     "separator" => Some(parse_bool(v).is_none()),
                     _ => None,
                 };
@@ -837,6 +930,8 @@ impl Config {
                     "iconmargin" => it.adj.margin = v.trim().parse().unwrap_or(0),
                     "iconx" => it.adj.dx = v.trim().parse().unwrap_or(0),
                     "icony" => it.adj.dy = v.trim().parse().unwrap_or(0),
+                    "iconcrop" => it.crop.area = IconCrop::parse_area(v).unwrap_or(IconCrop::default().area),
+                    "iconpad" => it.crop.pad = IconCrop::parse_pad(v).unwrap_or_default(),
                     "separator" => it.separator = parse_bool(v).unwrap_or(false),
                     _ => it.extra.push(line.to_string()),
                 }
@@ -1197,6 +1292,16 @@ fn item_text(sec: &str, it: &Item) -> String {
         let _ = writeln!(s, "IconX={}", it.adj.dx);
         let _ = writeln!(s, "IconY={}", it.adj.dy);
     }
+    if it.crop.area != IconCrop::default().area {
+        let [l, t, r, b] = it.crop.area;
+        let _ = writeln!(s, "; アイコンの切り取り: 左,上,右,下（画像の左上からの位置。0.1% 単位で 0〜1000）");
+        let _ = writeln!(s, "IconCrop={l},{t},{r},{b}");
+    }
+    if it.crop.pad != [0; 4] {
+        let [l, t, r, b] = it.crop.pad;
+        let _ = writeln!(s, "; アイコンの余白: 左,上,右,下（使う範囲の外側に付ける幅。0.1% 単位で 0〜200）");
+        let _ = writeln!(s, "IconPad={l},{t},{r},{b}");
+    }
     s
 }
 
@@ -1254,6 +1359,7 @@ mod tests {
         c.items[0].run = RunMode::Maximized;
         c.items[0].open_running = Some(false);
         c.items[0].adj = IconAdjust { scale: 140, margin: -6, dx: 3, dy: -4 };
+        c.items[0].crop = IconCrop { area: [100, 50, 900, 950], pad: [10, 0, 30, 200] };
         c.items.push(Item { title: "空白".into(), ..Default::default() });
         c.hotkey = "Win+Shift+D".into();
         c.highlight_ms = 321;
@@ -1368,6 +1474,49 @@ mod safety_tests {
         let out = c.to_ini();
         assert!(out.contains("Side=Left") && !out.contains("Botton") && out.contains("Run=Maximized") && !out.contains("Tiny"));
         assert!(out.contains("IconSize=9999"), "変えていない項目は残る");
+    }
+
+    /// 切り取りの範囲。無ければ画像全体で、全体なら書かない。読めない値は、範囲を変えない限り元の行のまま残る。
+    #[test]
+    fn icon_crop() {
+        assert_eq!(IconCrop::around((0.125, 0.0, 0.8751, 1.0)), IconCrop::new([125, 0, 876, 1000]));
+        assert!(IconCrop::around((0.0, 0.0, 1.0, 1.0)).is_default());
+        assert_eq!(IconCrop::around((0.999, 0.5, 1.0, 0.501)), IconCrop::new([980, 500, 1000, 520]), "狭すぎる絵");
+        assert_eq!(IconCrop::new([100, 0, 600, 1000]).shape(), (500.0, 1000.0));
+        let c = Config::parse("[Item]\nTitle=A\nPath=a.exe\n");
+        assert!(c.items[0].crop.is_default() && !c.to_ini().contains("IconCrop"));
+        let c = Config::parse("[Item]\nTitle=A\nPath=a.exe\nIconCrop=100, 50,900,950\n");
+        assert_eq!(c.items[0].crop, IconCrop::new([100, 50, 900, 950]));
+        // 余白だけでも読み書きできる。余白を含めた範囲が、アイコンの大きさになる
+        let c = Config::parse("[Item]\nTitle=A\nPath=a.exe\nIconPad=0,100,50,0\n");
+        assert_eq!((c.items[0].crop.pad, c.items[0].crop.shape()), ([0, 100, 50, 0], (1050.0, 1100.0)));
+        let out = c.to_ini();
+        assert!(out.contains("IconPad=0,100,50,0") && !out.contains("IconCrop="));
+        for bad in ["1,2,3", "-1,0,0,0", "0,0,0,201", "a,0,0,0"] {
+            let c = Config::parse(&format!("[Item]\nTitle=A\nPath=a.exe\nIconPad={bad}\n"));
+            assert!(c.items[0].crop.is_default() && c.to_ini().contains(&format!("IconPad={bad}")), "{bad}");
+        }
+        // 切り取りと余白は、互いに影響しない
+        let mut p = IconCrop { area: [100, 100, 900, 900], pad: [10, 20, 30, 40] };
+        p.set_cut(0, 300);
+        p.set_cut(3, 250);
+        assert_eq!(p, IconCrop { area: [300, 100, 900, 750], pad: [10, 20, 30, 40] });
+        p.set_cut(2, 5000);
+        assert_eq!((p.area, p.cut(2)), ([300, 100, 320, 750], 680), "狭くしすぎない");
+        p.set_pad(1, 5000, true);
+        assert_eq!((p.area, p.pad), ([300, 100, 320, 750], [10, 200, 30, 40]));
+        p.set_pad(2, 50, false);
+        assert_eq!(p.pad, [50; 4]);
+        for bad in ["", "1,2,3", "0,0,1000,1000,5", "a,0,900,900", "-1,0,900,900", "0,0,1001,900", "500,0,400,900", "0,500,900,510", "0,0,99999999999,1"] {
+            let line = format!("IconCrop={bad}");
+            let mut c = Config::parse(&format!("[Item]\nTitle=A\nPath=a.exe\n{line}\n"));
+            assert!(c.items[0].crop.is_default(), "{bad}");
+            assert!(c.to_ini().lines().any(|l| l == line), "{bad} が消えた");
+            c.items[0].crop = IconCrop::new([0, 0, 500, 500]);
+            let out = c.to_ini();
+            assert_eq!(out.matches("IconCrop=").count(), 1, "{out}");
+            assert!(out.contains("IconCrop=0,0,500,500"));
+        }
     }
 
     /// 以前の書き方と、読めない今の書き方が混ざっていても、保存で値が変わらない。

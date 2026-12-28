@@ -12,6 +12,7 @@ mod dock;
 mod eyedrop;
 mod folder;
 mod frame;
+mod guides;
 #[cfg(test)]
 mod fuzz;
 mod icons;

@@ -23,6 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::guides;
 use crate::config::{Config, EdgeBase, FolderView, Layering, Side, UiTheme};
 use crate::dock::{with_dock, HotkeyStatus, Sample};
 use crate::icons::{self, IconImage};

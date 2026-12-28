@@ -11,6 +11,11 @@ pub(super) const NUM_EDIT_ID: usize = 2;
 
 /// 文字で入力された数値を読む。全角の数字と負号、単位などの文字も受け付け、最初の数を使う（小数は四捨五入）。
 pub fn parse_num(text: &str) -> Option<i32> {
+    parse_decimal(text).map(|v| v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
+}
+
+/// `parse_num` と同じ読み方で、小数のまま返す。
+pub fn parse_decimal(text: &str) -> Option<f64> {
     let s: Vec<char> = text
         .chars()
         .map(|c| match c {
@@ -34,8 +39,7 @@ pub fn parse_num(text: &str) -> Option<i32> {
             _ => break,
         }
     }
-    let v: f64 = out.parse().ok()?;
-    Some(v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32)
+    out.parse().ok()
 }
 
 /// 矢印キー 1 回で動かす量。`big` は PageUp/PageDown と Shift 付きの矢印（範囲の 1 割）。

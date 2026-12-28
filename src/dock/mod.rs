@@ -17,7 +17,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 
 use crate::config::{Config, FolderView, IconAdjust, Item, Layering, Side};
 use crate::icons::{self, IconImage};
-use crate::layout::{Geometry, Layout, RectF};
+use crate::layout::{Geometry, Kind, Layout, RectF};
 use crate::render::Renderer;
 use crate::theme::{self, Theme};
 use crate::{folder, frame, input, launch, motion, running, settings, system, words};
@@ -132,6 +132,8 @@ struct IconSlot {
     slide_prev: Option<f32>,
     /// アイコンの見えている部分の範囲（画像に対する割合。左, 上, 右, 下）。インジケータの位置に使う
     opaque: Option<(f32, f32, f32, f32)>,
+    /// 切り取ったアイコンの、絵の幅と高さの比（切り取っていなければ同じ値）。ドックの上で占める幅を決める
+    shape: (f32, f32),
 }
 
 impl IconSlot {
@@ -140,6 +142,7 @@ impl IconSlot {
         IconSlot {
             img,
             opaque,
+            shape: (1.0, 1.0),
             bmp: None,
             gen: 0,
             bounce: None,
@@ -600,9 +603,17 @@ impl Dock {
         })
     }
 
-    /// アイテムごとに、区切りかどうか。
-    fn kinds(&self) -> Vec<bool> {
-        self.cfg.items.iter().map(|it| it.separator).collect()
+    /// アイテムごとの種類（区切りか、切り取って細くしたアイコンか）。
+    fn kinds(&self) -> Vec<Kind> {
+        (0..self.cfg.items.len()).map(|i| self.kind(i, self.geo.side.horizontal())).collect()
+    }
+
+    /// `i` 番目のアイテムの種類。`horizontal` は、ドックが横に並ぶか。
+    fn kind(&self, i: usize, horizontal: bool) -> Kind {
+        if self.cfg.items.get(i).is_some_and(|it| it.separator) {
+            return Kind::Sep;
+        }
+        self.slots.get(i).map_or(Kind::FULL, |s| Kind::icon(s.shape, horizontal))
     }
 
     pub fn themes_dir(&self) -> PathBuf {
@@ -904,7 +915,7 @@ impl Dock {
                 s.kids = kids;
                 slots.push(s);
             } else {
-                slots.push(IconSlot::new(self.load_icon(it)));
+                slots.push(self.icon_slot(it));
             }
         }
         self.slots = slots;
@@ -1583,6 +1594,7 @@ const ID_ADD_SEP: usize = 4;
 const ID_RENAME: usize = 5;
 const ID_DISSOLVE: usize = 6;
 const ID_PROPS: usize = 7;
+const ID_EMPTY_RECYCLE: usize = 8;
 const ID_ADD_FILE: usize = 70;
 const ID_ADD_PATH: usize = 71;
 const ID_ADD_BLANK: usize = 72;
@@ -1699,6 +1711,9 @@ fn show_menu_at(hwnd: HWND, x: i32, y: i32) {
                 sub.push(MItem::new(ID_LOCATION, "ファイルの場所を開く"));
             }
             items.push(MItem::sub(format!("「{title}」"), sub));
+            if crate::sysint::is_recycle_bin(path) {
+                items.push(MItem::new(ID_EMPTY_RECYCLE, "ごみ箱を空にする").enabled(crate::sysint::recycle_full()));
+            }
             items.push(MItem::new(ID_PROPS, words::PROPS).enabled(can_edit));
             items.push(MItem::new(ID_REMOVE, "アイテムを削除").enabled(can_edit));
         }
@@ -1771,6 +1786,7 @@ fn show_menu_at(hwnd: HWND, x: i32, y: i32) {
                 crate::props::open(crate::props::Addr::Dock(i));
             }
         }
+        ID_EMPTY_RECYCLE => crate::sysint::empty_recycle(hwnd),
         ID_ADD_FILE => {
             let files = crate::dialogs::pick_files(hwnd, crate::dialogs::ALL_FILES, true, "");
             let items: Vec<Item> = files.iter().map(|f| Item::from_path(f)).collect();

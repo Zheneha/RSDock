@@ -117,20 +117,52 @@ pub struct Geometry {
     pub centering: f32,
 }
 
+/// アイテムの種類。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// 区切り
+    Sep,
+    /// アイコン。値は、辺に沿った幅がアイコンの大きさの何倍か（切り取って細くしたアイコンは 1 より小さい）
+    Icon(f32),
+}
+
+impl Kind {
+    pub const FULL: Kind = Kind::Icon(1.0);
+    /// 幅の割合の最小（細すぎて押せなくならないように）
+    const MIN: f32 = 0.2;
+
+    /// 絵の幅と高さから、辺に沿った幅を絵に合わせたアイコン。辺に沿って長い絵は、アイコンの大きさのまま。
+    pub fn icon((w, h): (f32, f32), horizontal: bool) -> Kind {
+        let (along, across) = if horizontal { (w, h) } else { (h, w) };
+        Kind::Icon((along / across.max(0.001)).clamp(Self::MIN, 1.0))
+    }
+
+    pub fn is_sep(&self) -> bool {
+        *self == Kind::Sep
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slot {
     pub u0: f32,
+    /// アイコンの大きさ（正方形の一辺）。区切りでは len と同じ
     pub size: f32,
-    /// 区切り（size は辺に沿った幅で、厚みはバーに合わせる）
+    /// 辺に沿って占める幅
+    pub len: f32,
+    /// 区切り（厚みはバーに合わせる）
     pub sep: bool,
 }
 
 impl Slot {
     pub fn u1(&self) -> f32 {
-        self.u0 + self.size
+        self.u0 + self.len
     }
     pub fn center(&self) -> f32 {
-        self.u0 + self.size / 2.0
+        self.u0 + self.len / 2.0
+    }
+    /// アイコンの画像（正方形）を描く範囲。幅を詰めたアイコンでは、画像の余白が隣に重なる。
+    pub fn image_u(&self) -> (f32, f32) {
+        (self.center() - self.size / 2.0, self.center() + self.size / 2.0)
     }
 }
 
@@ -182,17 +214,16 @@ impl Geometry {
         (self.pad_edge + self.icon + self.pad_inner).max(1.0)
     }
 
-    fn item_size(&self, sep: bool) -> f32 {
-        if sep {
-            self.sep_w
-        } else {
-            self.icon
+    fn item_size(&self, kind: Kind) -> f32 {
+        match kind {
+            Kind::Sep => self.sep_w,
+            Kind::Icon(k) => self.icon * k,
         }
     }
 
     /// 隣り合う 2 つのアイテムの間隔。区切りの前後は区切り自身の余白で空けるので 0。
-    fn gap(&self, a: bool, b: bool) -> f32 {
-        if a || b {
+    fn gap(&self, a: Kind, b: Kind) -> f32 {
+        if a.is_sep() || b.is_sep() {
             0.0
         } else {
             self.spacing
@@ -200,7 +231,7 @@ impl Geometry {
     }
 
     /// アイテムの相対位置（先頭のアイテムの始点 = 0）と、全体の長さ。
-    fn arrange(&self, kinds: &[bool], sizes: &[f32]) -> (Vec<f32>, f32) {
+    fn arrange(&self, kinds: &[Kind], sizes: &[f32]) -> (Vec<f32>, f32) {
         let mut rel = Vec::with_capacity(kinds.len());
         let mut u = 0.0;
         for i in 0..kinds.len() {
@@ -213,16 +244,16 @@ impl Geometry {
         (rel, if kinds.is_empty() { self.icon } else { u })
     }
 
-    fn base_sizes(&self, kinds: &[bool]) -> Vec<f32> {
+    fn base_sizes(&self, kinds: &[Kind]) -> Vec<f32> {
         kinds.iter().map(|k| self.item_size(*k)).collect()
     }
 
-    pub fn base_len(&self, kinds: &[bool]) -> f32 {
+    pub fn base_len(&self, kinds: &[Kind]) -> f32 {
         self.arrange(kinds, &self.base_sizes(kinds)).1 + self.pad_ends * 2.0
     }
 
     /// ズームしていないときの背景の始点（u）。
-    pub fn base_start(&self, kinds: &[bool]) -> f32 {
+    pub fn base_start(&self, kinds: &[Kind]) -> f32 {
         let (a0, a1) = self.along();
         let len = a1 - a0;
         let total = self.base_len(kinds);
@@ -231,7 +262,7 @@ impl Geometry {
         s.round()
     }
 
-    pub fn base_center(&self, kinds: &[bool], i: usize) -> f32 {
+    pub fn base_center(&self, kinds: &[Kind], i: usize) -> f32 {
         let sizes = self.base_sizes(kinds);
         let (rel, _) = self.arrange(kinds, &sizes);
         self.base_start(kinds) + self.pad_ends + rel[i] + sizes[i] / 2.0
@@ -269,14 +300,14 @@ impl Geometry {
         a.copysign(x)
     }
 
-    /// レイアウトを計算する。`kinds[i]` は i 番目のアイテムが区切りかどうか。
+    /// レイアウトを計算する。`kinds[i]` は i 番目のアイテムの種類。
     /// `focus`: カーソルの u（None ならズームなし）、`zoom_t`: ズームの進み具合（0..1）。
     /// 区切りは拡大しない（前後のアイコンだけが拡大する）。
     ///
     /// 拡大は、アイコンだけを隙間なく並べた長さ（アイコン空間）の上で拡大率を積分して決める。
     /// 各アイコンの伸びは、その範囲の積分。伸びの合計は拡大の範囲が両端にかからない限り一定なので、
     /// カーソルを動かしても背景の長さが変わらず、カーソルの下の点も動かない（両端が止まって見える）。
-    pub fn compute(&self, kinds: &[bool], focus: Option<f32>, zoom_t: f32) -> Layout {
+    pub fn compute(&self, kinds: &[Kind], focus: Option<f32>, zoom_t: f32) -> Layout {
         let n = kinds.len();
         let start = self.base_start(kinds);
         let base = self.base_sizes(kinds);
@@ -288,14 +319,14 @@ impl Geometry {
         if let (true, Some(fu)) = (zooming, focus) {
             // カーソルの、アイコン空間での位置
             let x = fu - first;
-            let fs: f32 = (0..n).filter(|i| !kinds[*i]).map(|i| (x - base_rel[i]).clamp(0.0, self.icon)).sum();
+            let fs: f32 = (0..n).filter(|i| !kinds[*i].is_sep()).map(|i| (x - base_rel[i]).clamp(0.0, base[i])).sum();
             // カーソルの真下のアイコンがちょうど拡大後の大きさになるように、伸びの強さをそろえる
             let center = 2.0 * self.zoom_area(self.icon / 2.0);
             let k = (self.zoom - self.icon) / center.max(0.001) * zoom_t;
             let mut s0 = 0.0;
-            for i in (0..n).filter(|i| !kinds[*i]) {
-                let s1 = s0 + self.icon;
-                sizes[i] = self.icon + k * (self.zoom_area(s1 - fs) - self.zoom_area(s0 - fs));
+            for i in (0..n).filter(|i| !kinds[*i].is_sep()) {
+                let s1 = s0 + base[i];
+                sizes[i] = base[i] + k * (self.zoom_area(s1 - fs) - self.zoom_area(s0 - fs));
                 s0 = s1;
             }
             // カーソルの下の点が動かないように全体をずらす（その点より前の伸びの分だけ前へ）
@@ -309,8 +340,12 @@ impl Geometry {
             }
         }
 
-        let slots: Vec<Slot> =
-            (0..n).map(|i| Slot { u0: origin + rel[i], size: sizes[i], sep: kinds[i] }).collect();
+        let slots: Vec<Slot> = (0..n)
+            .map(|i| {
+                let ratio = if let Kind::Icon(k) = kinds[i] { k } else { 1.0 };
+                Slot { u0: origin + rel[i], size: sizes[i] / ratio, len: sizes[i], sep: kinds[i].is_sep() }
+            })
+            .collect();
         Layout {
             slots,
             bar_u0: origin - self.pad_ends,
@@ -376,8 +411,62 @@ mod tests {
         assert!(g.zoom_factor(c * 0.25) > 0.8);
     }
 
-    fn k(n: usize) -> Vec<bool> {
-        vec![false; n]
+    fn k(n: usize) -> Vec<Kind> {
+        vec![Kind::FULL; n]
+    }
+
+    /// 区切りかどうかの並び
+    fn ks(seps: &[bool]) -> Vec<Kind> {
+        seps.iter().map(|s| if *s { Kind::Sep } else { Kind::FULL }).collect()
+    }
+
+    #[test]
+    fn narrow_icons_close_the_gap() {
+        assert_eq!(Kind::icon((50.0, 100.0), true), Kind::Icon(0.5));
+        assert_eq!(Kind::icon((50.0, 100.0), false), Kind::FULL, "左右のドックでは、縦長は辺に沿って長い");
+        assert_eq!(Kind::icon((100.0, 50.0), false), Kind::Icon(0.5));
+        assert_eq!(Kind::icon((1.0, 100.0), true), Kind::Icon(Kind::MIN));
+        let g = geo(Side::Bottom);
+        let kinds = [Kind::FULL, Kind::Icon(0.75), Kind::FULL, Kind::Sep];
+        let l = g.compute(&kinds, None, 0.0);
+        // 絵の大きさは変わらず、幅だけが詰まる。両隣との間隔はほかと同じ
+        assert_eq!((l.slots[1].size, l.slots[1].len), (48.0, 36.0));
+        assert_eq!(l.slots[1].u0 - l.slots[0].u1(), 6.0);
+        assert_eq!(l.slots[2].u0 - l.slots[1].u1(), 6.0);
+        let (a, b) = l.slots[1].image_u();
+        assert_eq!((b - a, (a + b) / 2.0), (48.0, l.slots[1].center()));
+        assert_eq!(l.slots[0].image_u(), (l.slots[0].u0, l.slots[0].u1()));
+        assert_eq!(l.bar_u1 - l.bar_u0, g.base_len(&kinds));
+    }
+
+    /// 細いアイコンがあっても、カーソルを動かす間、背景の両端は止まり、配置は飛ばない。
+    #[test]
+    fn narrow_icons_keep_the_zoom_steady() {
+        let mut kinds = k(12);
+        kinds[5] = Kind::Icon(0.6);
+        kinds[7] = Kind::Icon(0.3);
+        kinds[3] = Kind::Sep;
+        for style in [ZoomStyle::Bubble, ZoomStyle::Plateau, ZoomStyle::Flat] {
+            let mut g = geo(Side::Bottom);
+            g.zoom_style = style;
+            let (a, b) = (g.base_center(&kinds, 5), g.base_center(&kinds, 7));
+            let first = g.compute(&kinds, Some(a), 1.0);
+            let mut prev = first.clone();
+            let mut u = a;
+            while u <= b {
+                let l = g.compute(&kinds, Some(u), 1.0);
+                assert!((l.bar_u0 - first.bar_u0).abs() < 0.01 && (l.bar_u1 - first.bar_u1).abs() < 0.01, "{style:?} u={u}");
+                for (p, q) in prev.slots.iter().zip(&l.slots) {
+                    assert!((p.u0 - q.u0).abs() < 2.0, "{style:?} jump at u={u}");
+                }
+                prev = l;
+                u += 0.25;
+            }
+            // カーソルの下の細いアイコンも、ほかとほぼ同じ大きさまで拡大する（伸びの差は 25% まで）
+            let c = g.compute(&kinds, Some(a), 1.0);
+            assert_eq!(c.slot_at(a, g.spacing), Some(5));
+            assert!(c.slots[5].size >= g.zoom - 0.01 && c.slots[5].size <= g.zoom + (g.zoom - g.icon) * 0.25, "{style:?} {}", c.slots[5].size);
+        }
     }
 
     fn geo(side: Side) -> Geometry {
@@ -450,7 +539,7 @@ mod tests {
     #[test]
     fn bar_edges_stay_still_while_the_cursor_moves() {
         // 拡大の範囲が両端にかからない間は、背景の両端も長さも動かない（RocketDock と同じ）
-        let kinds = [false, false, false, true, false, false, false, false, false, true, false, false];
+        let kinds = ks(&[false, false, false, true, false, false, false, false, false, true, false, false]);
         for style in [ZoomStyle::Bubble, ZoomStyle::Plateau, ZoomStyle::Flat] {
             let mut g = geo(Side::Bottom);
             g.zoom_style = style;
@@ -508,7 +597,7 @@ mod tests {
     #[test]
     fn separator_keeps_width_and_own_margin() {
         let g = geo(Side::Bottom);
-        let kinds = [false, false, true, false];
+        let kinds = ks(&[false, false, true, false]);
         let l = g.compute(&kinds, None, 0.0);
         // アイコン同士は間隔 6、区切りの前後は間隔なし（区切りの幅 14 に余白を含む）
         assert_eq!(l.slots[1].u0 - l.slots[0].u1(), 6.0);
@@ -526,7 +615,7 @@ mod tests {
     #[test]
     fn layout_with_separators_is_continuous() {
         let g = geo(Side::Bottom);
-        let kinds = [false, true, false, false, true, true, false];
+        let kinds = ks(&[false, true, false, false, true, true, false]);
         let start = g.base_start(&kinds);
         let mut prev: Option<Layout> = None;
         let mut u = start;

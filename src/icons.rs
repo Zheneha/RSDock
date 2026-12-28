@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
-use crate::config::Item;
+use crate::config::{IconCrop, Item};
 
 #[derive(Clone)]
 pub struct IconImage {
@@ -123,8 +123,50 @@ fn ext_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// アイテムのアイコンを `size` x `size` で返す。
+/// 切り取る前の画像を読む大きさの上限
+const MAX_CROP_SRC: u32 = 1024;
+
+/// アイテムのアイコンを、切り取りの範囲だけにして余白を付け、 `size` x `size` で返す。
 pub fn load(wic: &IWICImagingFactory, item: &Item, size: u32) -> Option<IconImage> {
+    if item.crop.is_default() {
+        return load_whole(wic, item, size);
+    }
+    // 切り取ったあとで `size` になるように、大きめに読む
+    let (w, h) = item.crop.shape();
+    let part = w.max(h).max(1.0) as u32;
+    let need = (size * IconCrop::FULL as u32).div_ceil(part).min(MAX_CROP_SRC.max(size));
+    load_whole(wic, item, need).map(|i| fit(wic, cropped(&i, &item.crop), size))
+}
+
+/// 画像の、切り取りの範囲だけに余白を付けた複製。
+fn cropped(img: &IconImage, crop: &IconCrop) -> IconImage {
+    if crop.is_default() || !img.valid() {
+        return img.clone();
+    }
+    let at = |v: i32, n: u32| (v as f32 / IconCrop::FULL as f32 * n as f32).round() as u32;
+    let [l, t, r, b] = crop.area;
+    let (x0, y0) = (at(l, img.w).min(img.w - 1), at(t, img.h).min(img.h - 1));
+    let (x1, y1) = (at(r, img.w).clamp(x0 + 1, img.w), at(b, img.h).clamp(y0 + 1, img.h));
+    let [pl, pt, pr, pb] = crop.pad;
+    let (pl, pt, pr, pb) = (at(pl, img.w), at(pt, img.h), at(pr, img.w), at(pb, img.h));
+    let (w, h) = (pl + (x1 - x0) + pr, pt + (y1 - y0) + pb);
+    let Some(mut data) = alloc(w, h) else { return img.clone() };
+    let line = (x1 - x0) as usize * 4;
+    for y in y0..y1 {
+        let from = (y * img.w + x0) as usize * 4;
+        let to = ((y - y0 + pt) * w + pl) as usize * 4;
+        data[to..to + line].copy_from_slice(&img.data[from..from + line]);
+    }
+    IconImage { w, h, data }
+}
+
+/// 画像を切り取って `size` px の正方形に収める（プロパティのプレビュー用）。
+pub fn crop_to(img: &IconImage, crop: &IconCrop, size: u32) -> IconImage {
+    fit(&factory(), cropped(img, crop), size.max(1))
+}
+
+/// アイテムのアイコンを、切り取らずに `size` x `size` で返す。
+pub fn load_whole(wic: &IWICImagingFactory, item: &Item, size: u32) -> Option<IconImage> {
     let custom = item.icon.trim();
     let mut img = None;
     if !custom.is_empty() {
@@ -610,6 +652,27 @@ mod tests {
     }
 
     #[test]
+    fn crops_to_the_range() {
+        // 4x4。各画素の青に番号を入れる
+        let data = (0..16u8).flat_map(|n| [n, 0, 0, 255]).collect();
+        let img = IconImage { w: 4, h: 4, data };
+        let c = cropped(&img, &IconCrop::new([250, 500, 750, 1000]));
+        assert_eq!((c.w, c.h), (2, 2));
+        assert_eq!(c.data.iter().step_by(4).copied().collect::<Vec<_>>(), [9, 10, 13, 14]);
+        // 余白は透明で、付けた側だけ広がる
+        let c = cropped(&img, &IconCrop { area: [250, 500, 750, 1000], pad: [250, 0, 0, 250] });
+        assert_eq!((c.w, c.h), (3, 3));
+        assert_eq!(c.data.iter().step_by(4).copied().collect::<Vec<_>>(), [0, 9, 10, 0, 13, 14, 0, 0, 0]);
+        assert_eq!(c.data[3], 0);
+        // 1 画素より狭い範囲や端でも、空にならない
+        for r in [[0, 0, 20, 20], [980, 980, 1000, 1000]] {
+            let c = cropped(&img, &IconCrop::new(r));
+            assert!(c.valid() && (c.w, c.h) == (1, 1));
+        }
+        assert_eq!(cropped(&img, &IconCrop::default()).data, img.data);
+    }
+
+    #[test]
     fn image_sizes_are_checked() {
         assert_eq!(bytes_of(256, 256), Some(256 * 256 * 4));
         for (w, h) in [(0, 5), (5, 0), (u32::MAX, u32::MAX), (65_536, 65_536), (40_000, 40_000)] {
@@ -659,6 +722,12 @@ mod tests {
         let full = fit(&wic, decode_file(&wic, &spec).unwrap(), 64);
         assert_eq!((small.w, small.h), (64, 64));
         assert!(small.data == full.data, "縮め方で絵が変わった");
+        // 切り取り: 700x300 は正方形の上下 28.6% が余白。右半分の絵だけにすると、350x300 の絵が幅いっぱいになる
+        let crop = IconCrop::new([500, 286, 1000, 714]);
+        let part = load(&wic, &Item { icon: spec.clone(), crop, ..Default::default() }, 64).unwrap();
+        assert_eq!((part.w, part.h), (64, 64));
+        let (l, t, r, b) = part.opaque_bounds().unwrap();
+        assert!(l == 0.0 && r == 1.0 && (t - 0.07).abs() < 0.03 && (b - 0.93).abs() < 0.03, "{t} {b}");
         // 上限を超える画像は、原寸では読まず、アイコンとしては読める
         let p = dir.join("b.bmp");
         bmp(&p, 9000, 20, |_, _| [0, 0, 255]);

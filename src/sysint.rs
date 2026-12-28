@@ -10,7 +10,7 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, HKEY_CUR
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, SHGetKnownFolderPath, SHQueryRecycleBinW, ShellLink, FOLDERID_Startup, KF_FLAG_DEFAULT, SHQUERYRBINFO};
+use windows::Win32::UI::Shell::{IShellLinkW, SHEmptyRecycleBinW, SHGetKnownFolderPath, SHQueryRecycleBinW, ShellLink, FOLDERID_Startup, KF_FLAG_DEFAULT, SHQUERYRBINFO};
 
 use crate::icons::{expand_env, wide};
 
@@ -194,6 +194,14 @@ pub fn watch_recycle(hwnd: HWND, msg: u32) {
 pub fn recycle_full() -> bool {
     let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.is_ok() && info.i64NumItems > 0
+}
+
+/// すべてのドライブのごみ箱を空にする。確認・進行状況・完了音は Windows に任せる。
+pub fn empty_recycle(owner: HWND) {
+    if let Err(e) = unsafe { SHEmptyRecycleBinW(owner, PCWSTR::null(), 0) } {
+        // 取り消したときもここに来ることがあるので、知らせずに記録だけする
+        crate::log!("ごみ箱を空にしませんでした: {e}");
+    }
 }
 
 /// ごみ箱の空／いっぱいのアイコン（「ファイル,番号」の形）。Windows の設定（DefaultIcon）から読む。

@@ -182,7 +182,7 @@ impl Dock {
     pub fn dump_layout(&self) {
         let base = self.geo.compute(&self.kinds(), None, 0.0);
         for (i, sl) in base.slots.iter().enumerate() {
-            let r = self.geo.to_screen(sl.u0, sl.u0 + sl.size, base.icon_v0, base.icon_v0 + sl.size);
+            let r = self.geo.to_screen(sl.u0, sl.u1(), base.icon_v0, base.icon_v0 + sl.size);
             crate::log!("layout {} {} {} {}", i, ((r.l + r.r) / 2.0).round(), ((r.t + r.b) / 2.0).round(), sl.size.round());
         }
     }

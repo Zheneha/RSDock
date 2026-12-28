@@ -6,8 +6,6 @@ use super::*;
 // ---------------------------------------------------------------------------
 // 描画
 
-pub(super) const ORANGE: u32 = 0xFF8C00;
-pub(super) const CYAN: u32 = 0x00B7EB;
 pub(super) const BLUE: u32 = 0x3A8DFF;
 pub(super) const MAGENTA: u32 = 0xE0359B;
 
@@ -633,20 +631,7 @@ impl S {
             self.ed.fo_bmp = self.ed.fo_img.as_ref().and_then(|(_, img)| self.g.bitmap(img)).map(|b| (gen, b));
         }
         self.g.clip(&bx);
-        // 市松模様は配色によらず明るい色（画像編集ソフトと同じ見え方にする）
-        let (c0, c1) = (0xCCCCCC, 0xF2F2F2);
-        self.g.fill(&bx, 0.0, c1);
-        let cell = 10.0;
-        let (nx, ny) = ((fw / cell).ceil() as i32, (fh / cell).ceil() as i32);
-        for yy in 0..ny {
-            for xx in 0..nx {
-                if (xx + yy) % 2 == 0 {
-                    let x = bx.l + xx as f32 * cell;
-                    let y = bx.t + yy as f32 * cell;
-                    self.g.fill(&RectF::new(x, y, x + cell, y + cell), 0.0, c0);
-                }
-            }
-        }
+        guides::checker(&self.g, &bx);
         let pair = if kind == Pv::Dock {
             self.ed.img.as_ref().map(|i| (i.w, i.h)).zip(self.ed.bmp.as_ref().map(|b| b.1.clone()))
         } else {
@@ -658,25 +643,10 @@ impl S {
             self.g.draw_bitmap(&bmp, &ir, true);
             match kind {
                 Pv::Dock | Pv::FoSlice => {
-                    let gl: Vec<f32> = if kind == Pv::Dock {
-                        guides(&self.ed.theme, iw, ih, fit).to_vec()
-                    } else {
-                        let e = theme::fit_edges(self.ed.theme.folder.style(ed_view()).slice, iw, ih);
-                        vec![fit.0 + e[0] as f32 * fit.2, fit.1 + e[1] as f32 * fit.2, fit.0 + (iw - e[2]) as f32 * fit.2, fit.1 + (ih - e[3]) as f32 * fit.2]
-                    };
+                    let at = guide_lines(&self.ed.theme, kind, iw, ih, fit);
+                    // 効かない上下の縁は出さない
                     let sides = kind == Pv::Dock && sides_only(&self.ed.theme);
-                    for (k, v) in gl.iter().enumerate() {
-                        // 効かない上下の縁は出さない
-                        if sides && (k == 1 || k == 3) {
-                            continue;
-                        }
-                        let (c, wdt, dash) = if k < 4 { (ORANGE, 2.0, false) } else { (CYAN, 1.5, true) };
-                        if k % 2 == 0 {
-                            self.g.line((*v, bx.t), (*v, bx.b), c, wdt, dash);
-                        } else {
-                            self.g.line((bx.l, *v), (bx.r, *v), c, wdt, dash);
-                        }
-                    }
+                    guides::draw(&self.g, &bx, &at, |k| !(sides && (k == 1 || k == 3)));
                 }
                 Pv::FoFixed => {
                     let st = self.ed.theme.folder.style(ed_view()).clone();
@@ -708,14 +678,12 @@ impl S {
         let mut y = bx.t + 4.0;
         match kind {
             Pv::Dock | Pv::FoSlice => {
-                self.g.line((tx, y + 10.0), (tx + 28.0, y + 10.0), ORANGE, 2.0, false);
                 let sides = kind == Pv::Dock && sides_only(&self.ed.theme);
                 let edge = if sides { "縁（両端はそのまま、間を伸ばす）" } else { "縁（四隅はそのまま、間を伸ばす）" };
-                self.g.text(edge, &RectF::new(tx + 40.0, y, tr, y + 20.0), 14.0, false, p.text, Align::Left);
+                guides::legend(&mut self.g, &p, &RectF::new(tx, y, tr, y + 20.0), 0, 28.0, edge);
                 y += 30.0;
                 if kind == Pv::Dock {
-                    self.g.line((tx, y + 10.0), (tx + 28.0, y + 10.0), CYAN, 1.5, true);
-                    self.g.text("外側（背景の外へはみ出す部分）", &RectF::new(tx + 40.0, y, tr, y + 20.0), 14.0, false, p.text, Align::Left);
+                    guides::legend(&mut self.g, &p, &RectF::new(tx, y, tr, y + 20.0), 4, 28.0, "外側（背景の外へはみ出す部分）");
                     y += 40.0;
                 } else {
                     y += 10.0;
@@ -778,21 +746,17 @@ pub(super) fn preview_fit(bx: &RectF, iw: u32, ih: u32) -> (f32, f32, f32) {
     (x, y, s)
 }
 
-/// ガイド線の位置。0..4 = 縁 左・上・右・下、4..8 = 外側 左・上・右・下。
-pub(super) fn guides(th: &Theme, iw: u32, ih: u32, fit: (f32, f32, f32)) -> [f32; 8] {
-    let (x, y, s) = fit;
-    let e = theme::fit_edges(th.image.slice, iw, ih);
-    let o = th.image.outside;
-    [
-        x + e[0] as f32 * s,
-        y + e[1] as f32 * s,
-        x + (iw - e[2]) as f32 * s,
-        y + (ih - e[3]) as f32 * s,
-        x + o[0].min(iw as i32) as f32 * s,
-        y + o[1].min(ih as i32) as f32 * s,
-        x + (iw as i32 - o[2]).max(0) as f32 * s,
-        y + (ih as i32 - o[3]).max(0) as f32 * s,
-    ]
+/// 縁の線の位置（ドックの背景では、続けて外側の線の位置）。番号は `guides` と同じ。
+pub(super) fn guide_lines(th: &Theme, kind: Pv, iw: u32, ih: u32, (x, y, s): (f32, f32, f32)) -> Vec<f32> {
+    let r = RectF::new(x, y, x + iw as f32 * s, y + ih as f32 * s);
+    let slice = if kind == Pv::Dock { th.image.slice } else { th.folder.style(ed_view()).slice };
+    let mut at = guides::lines(&r, theme::fit_edges(slice, iw, ih).map(|v| v as f32 * s)).to_vec();
+    if kind == Pv::Dock {
+        let o = th.image.outside;
+        let most = [iw, ih, iw, ih];
+        at.extend(guides::lines(&r, std::array::from_fn(|k| o[k].min(most[k] as i32) as f32 * s)));
+    }
+    at
 }
 
 /// プレビュー欄で編集する画像の種類
@@ -839,11 +803,7 @@ pub(super) fn hit_handle(x: f32, y: f32) -> Option<usize> {
         let (iw, ih) = pv_size(s)?;
         let fit = preview_fit(&bx, iw, ih);
         let lines: Vec<f32> = match s.preview_kind {
-            Pv::Dock => guides(&s.ed.theme, iw, ih, fit).to_vec(),
-            Pv::FoSlice => {
-                let e = theme::fit_edges(s.ed.theme.folder.style(ed_view()).slice, iw, ih);
-                vec![fit.0 + e[0] as f32 * fit.2, fit.1 + e[1] as f32 * fit.2, fit.0 + (iw - e[2]) as f32 * fit.2, fit.1 + (ih - e[3]) as f32 * fit.2]
-            }
+            Pv::Dock | Pv::FoSlice => guide_lines(&s.ed.theme, s.preview_kind, iw, ih, fit),
             Pv::FoFixed => {
                 let st = s.ed.theme.folder.style(ed_view());
                 let a = fo_area(st, iw, ih).map(|v| v * fit.2);
@@ -877,18 +837,8 @@ pub(super) fn hit_handle(x: f32, y: f32) -> Option<usize> {
                 return None;
             }
         };
-        let mut best: Option<(usize, f32)> = None;
         let sides = s.preview_kind == Pv::Dock && sides_only(&s.ed.theme);
-        for (k, p) in lines.iter().enumerate() {
-            if sides && (k == 1 || k == 3) {
-                continue;
-            }
-            let d = if k % 2 == 0 { (x - p).abs() } else { (y - p).abs() } + if k >= 4 { 0.5 } else { 0.0 };
-            if d <= 6.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
-                best = Some((k, d));
-            }
-        }
-        best.map(|(k, _)| k)
+        guides::nearest(&lines, x, y, |k| !(sides && (k == 1 || k == 3)))
     })
     .flatten()
 }
@@ -904,10 +854,8 @@ pub(super) fn handle_cursor(k: usize) -> PCWSTR {
             11 | 13 => IDC_SIZENESW,
             _ => IDC_SIZEALL,
         }
-    } else if k.is_multiple_of(2) {
-        IDC_SIZEWE
     } else {
-        IDC_SIZENS
+        guides::cursor(k)
     }
 }
 

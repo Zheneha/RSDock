@@ -149,12 +149,17 @@ impl Dock {
         let bar = g.to_screen(bar_uv.0 - extra, bar_uv.1 + extra, bar_uv.2 - extra, bar_uv.3 + extra);
         // アイテムの矩形（スクリーン座標）。区切りは背景の厚み全体を当たり判定にする
         let mut rects = Vec::with_capacity(n);
+        // 押せる範囲。幅を詰めたアイコンは、詰めた幅だけ（画像の余白が隣に重なるため）
+        let mut hits = Vec::with_capacity(n);
         for (i, sl) in lay.slots.iter().enumerate() {
             if sl.sep {
                 rects.push(g.to_screen(sl.u0, sl.u1(), bar_uv.2, bar_uv.3));
+                hits.push(rects[i]);
             } else {
                 let v0 = lay.icon_v0 + shift + self.bounce_v(i);
-                rects.push(g.to_screen(sl.u0, sl.u1(), v0, v0 + sl.size));
+                let (a, b) = sl.image_u();
+                rects.push(g.to_screen(a, b, v0, v0 + sl.size));
+                hits.push(g.to_screen(sl.u0, sl.u1(), v0, v0 + sl.size));
             }
         }
         let (cx, cy) = (self.cursor.0 as f32, self.cursor.1 as f32);
@@ -311,7 +316,7 @@ impl Dock {
             self.visible = true;
             self.apply_zorder();
         }
-        self.icon_rects = rects;
+        self.icon_rects = hits;
         self.light_rect = lights.iter().max_by(|a, b| a.2.total_cmp(&b.2)).map(|l| (l.0, l.1));
     }
 
@@ -465,8 +470,15 @@ impl Dock {
     pub(super) fn draw_sample(&mut self, open: bool) -> Option<(IconImage, SampleAnchor)> {
         let s = self.mon.scale();
         let (entries, folder) = self.sample_items();
-        let kinds: Vec<bool> = entries.iter().map(|e| matches!(e, SampleItem::Sep)).collect();
-        let hover = if open { None } else { (0..entries.len()).filter(|i| !kinds[*i]).nth(1) };
+        let kinds: Vec<Kind> = entries
+            .iter()
+            .map(|e| match e {
+                SampleItem::Sep => Kind::Sep,
+                SampleItem::Slot(i) | SampleItem::Twin(i) => self.kind(*i, true),
+                SampleItem::Blank => Kind::FULL,
+            })
+            .collect();
+        let hover = if open { None } else { (0..entries.len()).filter(|i| !kinds[*i].is_sep()).nth(1) };
 
         let extra = self.theme_extra();
         let mut g = self.geo;
@@ -487,7 +499,8 @@ impl Dock {
                 if sl.sep {
                     g.to_screen(sl.u0, sl.u1(), bar_uv.2, bar_uv.3)
                 } else {
-                    g.to_screen(sl.u0, sl.u1(), lay.icon_v0, lay.icon_v0 + sl.size)
+                    let (a, b) = sl.image_u();
+                    g.to_screen(a, b, lay.icon_v0, lay.icon_v0 + sl.size)
                 }
             })
             .collect();
@@ -590,7 +603,7 @@ impl Dock {
             // インジケータの見た目も確かめられるように、先頭の 2 個を起動中として描く
             if self.running_on() {
                 let show: Vec<(usize, usize, IconAdjust)> = (0..entries.len())
-                    .filter(|k| !kinds[*k])
+                    .filter(|k| !kinds[*k].is_sep())
                     .take(2)
                     .map(|k| match entries[k] {
                         SampleItem::Slot(i) | SampleItem::Twin(i) => (k, i, self.item_adj(i)),
@@ -662,7 +675,8 @@ impl Dock {
                 self.renderer.fill_ellipse((r.l + r.r) / 2.0, (r.t + r.b) / 2.0, d / 2.0, ic.ind_color, a);
                 continue;
             }
-            let r = self.geo.to_screen(sl.u0, sl.u1(), v0, v0 + sl.size);
+            let (a0, a1) = sl.image_u();
+            let r = self.geo.to_screen(a0, a1, v0, v0 + sl.size);
             let r = r.adjusted(adj, r.w() / (self.cfg.icon_size.max(1) as f32));
             // 画像の透明な余白を除いた、見えている部分を基準にする
             let r = match self.slots.get(*src).and_then(|s| s.opaque) {
