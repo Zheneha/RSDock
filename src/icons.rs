@@ -175,6 +175,11 @@ pub fn load_whole(wic: &IWICImagingFactory, item: &Item, size: u32) -> Option<Ic
             crate::log!("アイコンを読めません: {custom}");
         }
     }
+    if img.is_none() {
+        // URL 形式の対象は、ドックに入れたときに保存したアイコンを使う
+        let saved = crate::shellitem::url_icon_file(&item.path).filter(|f| f.is_file());
+        img = saved.and_then(|f| load_custom(wic, &f.to_string_lossy(), size));
+    }
     if img.is_none() && !item.path.trim().is_empty() {
         let path = crate::shellitem::resolve(&item.path);
         // アプリ実行エイリアスは、指しているストアアプリのアイコンを使う

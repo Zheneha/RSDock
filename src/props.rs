@@ -32,7 +32,7 @@ pub enum Addr {
 }
 
 const W: f32 = 1020.0;
-const H: f32 = 760.0;
+const H: f32 = 758.0;
 const M: f32 = 20.0;
 /// 左の列（名前・アイコン・起動）の幅。右の列は「アイコンの調整」
 const COL_W: f32 = 560.0;
@@ -59,13 +59,15 @@ const TIMER_PREVIEW: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
+    /// アイコンの選び方の一覧（次の 3 つ）を開く
+    PickMenu,
     PickImage,
     PickRes,
     DefaultIcon,
     ChangeFolder,
     /// 一覧にする画像: 0 = アイコンのフォルダ、1 = テーマのアイコン
     Source(u8),
-    OpenThemeIcons,
+    OpenFolder,
     ResetAdjust,
     TrimIcon,
     PadEach,
@@ -377,12 +379,34 @@ fn update_preview() {
     invalidate();
 }
 
+/// 一覧のフォルダを読み直す（ほかのウィンドウで画像を足して戻ってきたとき）。変わっていなければ何もしない。
+fn refresh_thumbs() {
+    let Some(list) = with_p(|p| p.folder.clone()).map(|d| list_images(&d)) else { return };
+    let changed = with_p(|p| {
+        if p.thumbs.iter().map(|t| &t.0).eq(list.iter()) {
+            return false;
+        }
+        p.thumb_row = p.thumb_row.min(list.len().div_ceil(thumb_cols()).saturating_sub(THUMB_ROWS));
+        p.thumbs = list.into_iter().map(|x| (x, None)).collect();
+        true
+    });
+    if changed == Some(true) {
+        invalidate();
+    }
+}
+
 fn invalidate() {
     if let Some(h) = hwnd() {
         unsafe {
             let _ = InvalidateRect(h, None, false);
         }
     }
+}
+
+/// 一覧の列の間隔。左右の端を、ほかの欄の端にそろえる。
+fn thumb_pitch() -> f32 {
+    let cell = THUMB_CELL - 6.0;
+    (COL_W - 2.0 * PAD - cell) / (thumb_cols().max(2) - 1) as f32
 }
 
 fn thumb_cols() -> usize {
@@ -556,47 +580,71 @@ impl P {
         let mut y = c1.b + 16.0;
         self.g.text("アイコン", &RectF::new(l, y, r, y + 22.0), 14.0, true, pal.text, Align::Left);
         y += 28.0;
-        let c2 = RectF::new(l, y, r, y + 272.0);
+        let c2 = RectF::new(l, y, r, y + 258.0);
         card(&self.g, &pal, &c2);
         let mut yy = c2.t + PAD;
-        self.place_edit(E_ICON, &RectF::new(l + PAD, yy, r - PAD, yy + 32.0));
-        yy += 42.0;
-        let mut bx = l + PAD;
-        for (h, t) in [(Hit::PickImage, "画像を選択..."), (Hit::PickRes, "アイコンファイルから..."), (Hit::DefaultIcon, "既定のアイコン")] {
-            let bw = ui::button_width(&mut self.g, t);
-            self.button(h, RectF::new(bx, yy, bx + bw, yy + 32.0), t, false);
-            bx += bw + 8.0;
+        let pw2 = 104.0;
+        self.place_edit(E_ICON, &RectF::new(l + PAD, yy, r - PAD - pw2 - 8.0, yy + 32.0));
+        let pr = RectF::new(r - PAD - pw2, yy, r - PAD, yy + 32.0);
+        let st = self.st(Hit::PickMenu);
+        ui::combo(&mut self.g, &pal, &pr, "選択...", st);
+        self.placed.push((Hit::PickMenu, pr));
+        yy += 40.0;
+        // 一覧の切り替えと、入りきらないときの件数
+        let tabs = RectF::new(l + PAD - 12.0, yy, r - PAD, yy + 32.0);
+        let hover = match self.ptr.hover {
+            Some(Hit::Source(k)) => Some(k as usize),
+            _ => None,
+        };
+        let rs = ui::segmented(&mut self.g, &pal, tabs.l, &tabs, &["アイコンのフォルダ", "テーマのアイコン"], self.source as usize, hover);
+        for (k, t) in rs.into_iter().enumerate() {
+            self.placed.push((Hit::Source(k as u8), t));
         }
-        yy += 44.0;
-        let mut sx = l + PAD;
-        for (k, t) in [(0u8, "アイコンのフォルダ"), (1, "テーマのアイコン")] {
-            let bw = ui::button_width(&mut self.g, t);
-            self.button(Hit::Source(k), RectF::new(sx, yy, sx + bw, yy + 32.0), t, self.source == k);
-            sx += bw + 4.0;
+        let (rows, count) = (self.thumbs.len().div_ceil(thumb_cols()), self.thumbs.len());
+        if rows > THUMB_ROWS {
+            let start = self.thumb_row * thumb_cols();
+            let t = format!("{}〜{} / {}（ホイールで送る）", start + 1, (start + thumb_cols() * THUMB_ROWS).min(count), count);
+            self.g.text(&t, &RectF::new(tabs.r - 200.0, tabs.t, tabs.r, tabs.b - 4.0), 11.0, false, pal.text3, Align::Right);
         }
-        let (fh, fb) = if self.source == 0 { (Hit::ChangeFolder, "フォルダの変更...") } else { (Hit::OpenThemeIcons, "フォルダを開く") };
-        let fbw = ui::button_width(&mut self.g, fb);
-        self.button(fh, RectF::new(r - PAD - fbw, yy, r - PAD, yy + 32.0), fb, false);
-        let ftxt = if self.folder.is_dir() {
+        yy += 36.0;
+        // 下の行。右端から、フォルダのボタンを並べる
+        let low = RectF::new(l + PAD, c2.b - 44.0, r - PAD, c2.b - 12.0);
+        let mut fr = low.r;
+        for (h, t) in [(Hit::ChangeFolder, "フォルダの変更..."), (Hit::OpenFolder, "フォルダを開く")] {
+            if h == Hit::ChangeFolder && self.source != 0 {
+                continue;
+            }
+            let bw = ui::button_width(&mut self.g, t);
+            self.button(h, RectF::new(fr - bw, low.t, fr, low.b), t, false);
+            fr -= bw + 8.0;
+        }
+        // カーソルを乗せた画像の名前。乗せていなければフォルダの場所
+        let over = match self.ptr.hover {
+            Some(Hit::Thumb(k)) => self.thumbs.get(k).and_then(|t| Path::new(&t.0).file_name()),
+            _ => None,
+        };
+        let ftxt = if let Some(n) = over {
+            n.to_string_lossy().into_owned()
+        } else if self.folder.is_dir() {
             self.folder.display().to_string()
         } else if self.source == 1 {
             format!("テーマのアイコンのフォルダ（icons）がありません: {}", self.folder.display())
         } else {
             format!("フォルダがありません: {}", self.folder.display())
         };
-        self.g.text(&ftxt, &RectF::new(l + PAD, c2.b - 22.0, r - PAD - 200.0, c2.b - 4.0), 11.0, false, pal.text3, Align::Left);
-        yy += 42.0;
+        self.g.text(&ftxt, &RectF::new(low.l, low.t, fr - 8.0, low.b), 11.0, false, pal.text3, Align::Left);
         // 画像の一覧（ホイールで行を送る）
         let cols = thumb_cols();
         let start = self.thumb_row * cols;
         let px = (THUMB * self.scale).round() as u32;
         let sel = get_text(self.edits[E_ICON]).trim().to_ascii_lowercase();
         if self.thumbs.is_empty() {
-            self.g.text("画像（png・ico など）がありません", &RectF::new(l + PAD, yy, r - PAD, yy + 2.0 * THUMB_CELL), 13.0, false, pal.text3, Align::Center);
+            let t = if self.folder.is_dir() { "このフォルダに画像（png・ico など）を入れると、ここに出ます" } else { "画像（png・ico など）がありません" };
+            self.g.text(t, &RectF::new(l + PAD, yy, r - PAD, yy + 2.0 * THUMB_CELL), 13.0, false, pal.text3, Align::Center);
         }
         for k in start..(start + cols * THUMB_ROWS).min(self.thumbs.len()) {
             let n = k - start;
-            let cx = l + PAD + (n % cols) as f32 * THUMB_CELL;
+            let cx = l + PAD + (n % cols) as f32 * thumb_pitch();
             let cy = yy + (n / cols) as f32 * THUMB_CELL;
             let cell = RectF::new(cx, cy, cx + THUMB_CELL - 6.0, cy + THUMB_CELL - 6.0);
             let h = Hit::Thumb(k);
@@ -619,17 +667,12 @@ impl P {
             }
             self.placed.push((h, cell));
         }
-        let rows = self.thumbs.len().div_ceil(cols);
-        if rows > THUMB_ROWS {
-            let t = format!("{}〜{} / {}（ホイールで送る）", start + 1, (start + cols * THUMB_ROWS).min(self.thumbs.len()), self.thumbs.len());
-            self.g.text(&t, &RectF::new(l + PAD, c2.b - 22.0, r - PAD, c2.b - 4.0), 11.0, false, pal.text3, Align::Right);
-        }
 
         // 起動
         y = c2.b + 16.0;
         self.g.text("起動", &RectF::new(l, y, r, y + 22.0), 14.0, true, pal.text, Align::Left);
         y += 28.0;
-        let c3 = RectF::new(l, y, r, y + 212.0);
+        let c3 = RectF::new(l, y, r, y + 224.0);
         card(&self.g, &pal, &c3);
         let fx = l + PAD + LABEL_W;
         let mut ry = c3.t + PAD;
@@ -667,8 +710,15 @@ impl P {
         card(&self.g, &pal, &c4);
         self.paint_crop();
         let (tl, tr) = (al + PAD, ar - PAD);
+        let mut ry = c4.t + PAD + CROP_BOX + 8.0;
+        let mut bx = tr;
+        for (h, t) in [(Hit::ResetAdjust, "元に戻す"), (Hit::TrimIcon, "余白を削る")] {
+            let bw = ui::button_width(&mut self.g, t);
+            self.button(h, RectF::new(bx - bw, ry, bx, ry + 32.0), t, false);
+            bx -= bw + 8.0;
+        }
         // 凡例を兼ねた数値の表
-        let mut ry = c4.t + PAD + CROP_BOX + 10.0;
+        ry += 42.0;
         let (first, gap) = (tl + 104.0, 6.0);
         let cw = (tr - first - 3.0 * gap) / 4.0;
         let col = |k: usize| first + k as f32 * (cw + gap);
@@ -706,14 +756,6 @@ impl P {
             "線をドラッグするか、数値で調整する。どちらの線も画像の端から測る。\n切り取って余白を付けた全体が、アイコンの大きさになる。"
         };
         self.g.text_wrap(help, &RectF::new(tl, ry + 30.0, tr, ry + 66.0), 12.0, pal.text2);
-        let rb = "元に戻す";
-        let rbw = ui::button_width(&mut self.g, rb);
-        self.button(Hit::ResetAdjust, RectF::new(tr - rbw, c4.b - PAD - 32.0, tr, c4.b - PAD), rb, false);
-        let tb = "余白を削る";
-        let tbw = ui::button_width(&mut self.g, tb);
-        let tx = tr - rbw - 8.0;
-        self.button(Hit::TrimIcon, RectF::new(tx - tbw, c4.b - PAD - 32.0, tx, c4.b - PAD), tb, false);
-
         // OK・キャンセル
         let by = c3.b + 16.0;
         let r = W - M;
@@ -754,6 +796,16 @@ fn edit_of(k: usize) -> HWND {
 fn on_click(h: Hit) {
     let owner = hwnd().unwrap_or_default();
     match h {
+        Hit::PickMenu => {
+            let Some((r, pal)) = with_p(|p| p.placed.iter().find(|x| x.0 == Hit::PickMenu).map(|x| (x.1, p.pal))).flatten() else { return };
+            // 項目の文字が入る幅にする（右端はボタンにそろえる）
+            let anchor = RectF::new(r.r - 220.0, r.t, r.r, r.b);
+            let acts = [(Hit::PickImage, "画像を選択..."), (Hit::PickRes, "アイコンファイルから..."), (Hit::DefaultIcon, "既定のアイコン")];
+            let items = acts.iter().map(|a| a.1.to_string()).collect();
+            if let Some(k) = ui::popup_list(owner, combo_anchor(&anchor), items, -1, pal) {
+                on_click(acts[k].0);
+            }
+        }
         Hit::PickImage => {
             let cur = get_text(edit_of(E_ICON));
             if let Some(f) = dialogs::pick_files(owner, dialogs::IMAGES, false, if cur.contains(',') { "" } else { &cur }).into_iter().next() {
@@ -807,9 +859,12 @@ fn on_click(h: Hit) {
                 p.thumb_row = 0;
             });
         }
-        Hit::OpenThemeIcons => {
-            let dir = theme_icon_folder();
-            let _ = std::fs::create_dir_all(&dir);
+        Hit::OpenFolder => {
+            let Some((dir, source)) = with_p(|p| (p.folder.clone(), p.source)) else { return };
+            // 利用者が選んだフォルダは、無くなっていても作らない
+            if source == 1 || with_dock(|d| d.cfg.icon_folder.trim().is_empty()).unwrap_or(false) {
+                let _ = std::fs::create_dir_all(&dir);
+            }
             crate::launch::open_file(&dir);
         }
         Hit::ResetAdjust => {
@@ -918,6 +973,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_ACTIVATE => {
+            if wparam.0 & 0xFFFF != 0 {
+                refresh_thumbs();
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
             let changed = with_p(|p| {
@@ -1132,6 +1193,19 @@ mod tests {
             assert_eq!(drag_line(start, k, 40, true), IconCrop { area: [100, 40, 900, 1000], ..start });
             assert_eq!(drag_line(start, k, -40, true), IconCrop { pad: [50, 40, 0, 0], ..start });
         }
+    }
+
+    /// 自動で保存したアイコン（icons\auto）は、一覧に出さない。
+    #[test]
+    fn list_skips_subfolders() {
+        let dir = std::env::temp_dir().join(format!("rsdock-list-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("auto")).unwrap();
+        for f in ["b.png", "a.ico", "memo.txt", "auto\\x.png"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let names: Vec<_> = list_images(&dir).iter().map(|p| Path::new(p).file_name().unwrap().to_owned()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, ["a.ico", "b.png"]);
     }
 
     #[test]

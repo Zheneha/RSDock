@@ -964,6 +964,8 @@ pub fn nav_item(g: &mut Gfx, p: &Palette, r: &RectF, icon: char, text: &str, sel
 // コンボボックスの一覧（ポップアップ）。TrackPopupMenu と同じく、選ぶまで戻らない。
 
 struct Popup {
+    /// 角の丸み。Windows が角を丸めないときは 0
+    radius: f32,
     items: Vec<String>,
     sel: i32,
     hover: i32,
@@ -1014,6 +1016,7 @@ pub fn popup_list(owner: HWND, anchor: RECT, items: Vec<String>, sel: i32, pal: 
         y = y.clamp(mi.top, (mi.bottom - h).max(mi.top));
         POPUP.with(|p| {
             *p.borrow_mut() = Some(Popup {
+                radius: 0.0,
                 items,
                 sel,
                 hover: sel,
@@ -1043,7 +1046,9 @@ pub fn popup_list(owner: HWND, anchor: RECT, items: Vec<String>, sel: i32, pal: 
             return None;
         };
         let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const c_void, 4);
+        if DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const c_void, 4).is_ok() {
+            with_popup(|p| p.radius = 8.0);
+        }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetCapture(hwnd);
 
@@ -1122,6 +1127,9 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                     return;
                 }
                 let w = rc.right as f32 / s;
+                // 下のカードと背景の色が近いので、縁取りで見分けられるようにする
+                let edge = RectF::new(0.0, 0.0, w, rc.bottom as f32 / s).inflate(-0.5);
+                pp.g.stroke(&edge, pp.radius, mix(p.popup, p.strong, 0.4), 1.0);
                 for k in 0..pp.visible {
                     let i = pp.first + k;
                     let Some(text) = pp.items.get(i).cloned() else { break };

@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::core::{implement, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINTL, WPARAM};
@@ -205,24 +205,33 @@ pub fn item_from_shell_item(si: &IShellItem) -> Option<Item> {
         // ショートカットなどは拡張子なしの表示名になる
         item.title = t;
     }
-    if path.contains("://") {
-        // URL 形式（steam:// など）は、パスからアイコンを辿れない。
-        // ドロップしたアイテム自体のアイコンを保存して、それを指定する
-        if let Some(icon) = save_url_icon(si, &item.title) {
-            item.icon = icon;
-        }
+    // URL 形式（steam:// など）は、あとからパスでアイコンを辿れないので、ドロップしたアイテム自体のアイコンを保存しておく
+    if let Some(file) = url_icon_file(&path) {
+        save_url_icon(si, &file);
     }
     Some(item)
 }
 
-/// URL 形式のアイテムのアイコンを、データのフォルダの icons へ保存して、そのパスを返す。
-fn save_url_icon(si: &IShellItem, title: &str) -> Option<String> {
-    let img = crate::icons::shell_item_image(si)?;
-    let dir = crate::datadir::get().join("icons");
-    std::fs::create_dir_all(&dir).ok()?;
-    let name: String = title.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
-    let path = dir.join(format!("{}.png", name.trim()));
-    crate::icons::save_png(&img, &path).then(|| path.to_string_lossy().into_owned())
+/// URL 形式の対象（steam:// など）のアイコンを保存しておくファイル。URL 形式でなければ None。
+/// 利用者が画像を置く icons と混ざらないように、その中の auto に分ける。名前は URL だけで決まるので、
+/// 設定には書かず、データのフォルダを移しても使える。
+pub fn url_icon_file(path: &str) -> Option<PathBuf> {
+    let path = path.trim();
+    path.contains("://").then(|| crate::datadir::get().join("icons").join("auto").join(url_icon_name(path)))
+}
+
+/// URL から決めるファイル名（FNV-1a の 64 ビット）。変えると、保存済みのアイコンが使われなくなる。
+fn url_icon_name(url: &str) -> String {
+    let h = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    format!("{h:016x}.png")
+}
+
+/// シェルアイテムのアイコンを `file` に保存する。
+fn save_url_icon(si: &IShellItem, file: &Path) {
+    let saved = crate::icons::shell_item_image(si).is_some_and(|img| file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && crate::icons::save_png(&img, file));
+    if !saved {
+        crate::log!("アイコンを保存できません: {}", file.display());
+    }
 }
 
 /// ドロップされたデータから、アイテムの一覧を作る（ファイルのドロップも、パスを持たないシェルアイテムも）。
@@ -364,6 +373,19 @@ pub fn register_drop(hwnd: HWND, msg: u32, over_msg: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_icons_have_their_own_files() {
+        let f = url_icon_file(" steam://rungameid/105600 ").unwrap();
+        assert!(f.parent().unwrap().ends_with("icons\\auto"));
+        assert_eq!(url_icon_file("steam://rungameid/105600"), Some(f.clone()));
+        assert_ne!(url_icon_file("steam://rungameid/105601"), Some(f));
+        for p in ["C:\\a.exe", "ms-settings:", "shell:Downloads", ""] {
+            assert_eq!(url_icon_file(p), None, "{p}");
+        }
+        // 名前の決め方が変わると、保存済みのアイコンが使われなくなる
+        assert_eq!(url_icon_name("a"), "af63dc4c8601ec8c.png");
+    }
 
     #[test]
     fn shell_names() {
