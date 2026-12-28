@@ -33,6 +33,8 @@ pub struct Renderer {
     bits: *mut u8,
     old: HGDIOBJ,
     cap: (i32, i32),
+    /// レンダーターゲットを今の DIB につないであるか
+    bound: bool,
     label: Option<IDWriteTextFormat>,
     label_px: f32,
     label_font: String,
@@ -145,6 +147,7 @@ impl Renderer {
                 bits: std::ptr::null_mut(),
                 old: HGDIOBJ::default(),
                 cap: (0, 0),
+                bound: false,
                 label: None,
                 label_px: 14.0,
                 label_font: crate::theme::DEFAULT_FONT.to_string(),
@@ -189,6 +192,7 @@ impl Renderer {
             self.cur = rt.cast::<ID2D1RenderTarget>().ok();
             self.rt = Some(rt);
         }
+        self.bound = false;
         self.generation += 1;
         Ok(())
     }
@@ -242,6 +246,7 @@ impl Renderer {
             self.dib = dib;
             self.bits = bits;
             self.cap = (cw, ch);
+            self.bound = false;
         }
         Ok(())
     }
@@ -253,8 +258,15 @@ impl Renderer {
         self.origin = (origin.0 as f32, origin.1 as f32);
         let rt = self.rt.as_ref().unwrap();
         unsafe {
-            rt.BindDC(self.mem_dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
+            // つなぎ直しは 1 コマの描画と同じくらい重いので、DIB 全体に 1 度だけつなぎ、描く範囲は切り抜きで決める
+            if !self.bound {
+                rt.BindDC(self.mem_dc, &RECT { left: 0, top: 0, right: self.cap.0, bottom: self.cap.1 })?;
+                self.bound = true;
+            }
             rt.BeginDraw();
+            rt.SetTransform(&Matrix3x2::identity());
+            // `end` で戻す
+            rt.PushAxisAlignedClip(&D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32, bottom: h as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
             rt.SetTransform(&Matrix3x2::translation(-self.origin.0, -self.origin.1));
             rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         }
@@ -357,7 +369,10 @@ impl Renderer {
     /// 描画を終える。デバイスが失われたら false（次の描画で作り直す）。
     pub fn end(&mut self) -> bool {
         let Some(rt) = self.rt.as_ref() else { return false };
-        let r = unsafe { rt.EndDraw(None, None) };
+        let r = unsafe {
+            rt.PopAxisAlignedClip();
+            rt.EndDraw(None, None)
+        };
         if r.is_err() {
             crate::log!("EndDraw に失敗: {:?}（レンダーターゲットを作り直します）", r);
             self.rt = None;
@@ -934,6 +949,26 @@ pub fn bitmap_bytes(b: &ID2D1Bitmap) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_target_draws_the_same_pixels() {
+        fn frame(r: &mut Renderer, w: i32, h: i32) -> Vec<u8> {
+            r.begin((100, 50), w, h).unwrap();
+            // 端からはみ出す半透明の図形（前のコマの絵が残っていれば、重なって違う色になる）
+            r.fill_round(&RectF::new(90.0, 40.0, 100.0 + w as f32 * 0.8, 60.0 + h as f32), 12.0, 0x3366CC, 0.5);
+            r.fill_ellipse(100.0 + w as f32 / 2.0, 50.0 + h as f32 / 2.0, h as f32 / 3.0, 0xFF8800, 0.7);
+            assert!(r.end());
+            r.pixels(w, h).unwrap().data
+        }
+        let mut r = Renderer::new().unwrap();
+        // 大きさが変わる・DIB を作り直す（最後の 2 つ）場合も、新しく作った描画先と同じ絵になる
+        for (i, (w, h)) in [(200, 80), (120, 60), (230, 100), (200, 80), (500, 300), (90, 40)].into_iter().enumerate() {
+            if i == 5 {
+                r.release();
+            }
+            assert!(frame(&mut r, w, h) == frame(&mut Renderer::new().unwrap(), w, h), "{i}: {w}x{h}");
+        }
+    }
 
     #[test]
     fn weights_of_installed_fonts() {
